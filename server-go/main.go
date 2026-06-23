@@ -60,7 +60,6 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 			removeClient(client)
 			return
 		}
-
 		handleEvent(client, msg)
 	}
 }
