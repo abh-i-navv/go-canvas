@@ -15,7 +15,8 @@ export enum LayerType {
     Translate,
     Line,
     Brush,
-    Eraser
+    Eraser,
+    Pan
   }
 
 export enum CanvasMode {
@@ -26,6 +27,7 @@ export enum CanvasMode {
     Inserting,
     Resizing,
     Brush,
+    Panning,
 }
 
 export type XYWH = {
@@ -44,6 +46,18 @@ export type XYWH = {
     Right = 8,
   }
 
+export type ResizeHandle =
+  | "n"
+  | "s"
+  | "e"
+  | "w"
+  | "nw"
+  | "ne"
+  | "sw"
+  | "se"
+  | "line-start"
+  | "line-end";
+
 export type CanvasState =
     | {
         mode: CanvasMode.None;
@@ -56,7 +70,8 @@ export type CanvasState =
           | LayerType.Translate
           | LayerType.Line
           | LayerType.Brush
-          | LayerType.Eraser;
+          | LayerType.Eraser
+          | LayerType.Pan;
         current? : Point
       }
     | {
@@ -89,10 +104,18 @@ export type CanvasState =
     | {
         mode: CanvasMode.Resizing;
         initialBounds: XYWH;
-        corner: Side;
+        corner?: Side;
+        handle: ResizeHandle;
+        origin: Point;
+        element: DrawingElement;
       }
     | {
         mode: CanvasMode.Brush;
+      }
+    | {
+        mode: CanvasMode.Panning;
+        origin: Point;
+        initialCamera: Point;
       };
 
 export type shapeType = "rectangle" | "line" | "ellipse"

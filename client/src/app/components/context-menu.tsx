@@ -1,68 +1,78 @@
 import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuLabel,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger,
-  } from "@/components/ui/dropdown-menu"
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Slider } from "@/components/ui/slider"
 import { LucideIcon } from "lucide-react"
 import { useDrawingContext } from "../context/drawing-context"
-import { useEffect, useState } from "react"
 import { SliderRange, SliderThumb, SliderTrack } from "@radix-ui/react-slider"
 import { ColorPicker } from "./color-picker"
 
 export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
-  const {strokeWidth,setStrokeWidth } = useDrawingContext();
-  const [sliderValue, setSliderValue] = useState([3]);
+  const { strokeWidth, setStrokeWidth, color } = useDrawingContext()
 
   const handleSliderChange = (value: number[]) => {
-    setSliderValue(value);
-    setStrokeWidth(value[0]);
-  };
-
-  useEffect(()=>{
-  },[sliderValue])
+    setStrokeWidth(value[0])
+  }
 
   return (
-    <div className="border-none">
-      <DropdownMenu>
-        <DropdownMenuTrigger>
-          <Icon className="border-none outline-none" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuLabel className="h-full w-full flex justify-center items-center">
-            Width
-          </DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          <div className="px-4 py-2">
-            <Slider
-              value={[strokeWidth]}
-              onValueChange={handleSliderChange}
-              min={3}
-              max={30}
-              step={2}
-              aria-label="Stroke Width"
-              className="w-full"
-            >
-              <SliderTrack className="bg-gray-200 relative flex-1 rounded-full">
-                <SliderRange className="absolute bg-blue-500 rounded-full h-full" />
-              </SliderTrack>
-              <SliderThumb className="block w-4 h-4 bg-blue-500 rounded-full" />
-            </Slider>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title="Canvas & stroke settings"
+          className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-white/90 backdrop-blur-md border border-zinc-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] text-zinc-600 hover:text-zinc-900 hover:bg-white transition-all duration-150 outline-none"
+        >
+          <Icon className="w-4 h-4" />
+          <span
+            className="w-3 h-3 rounded-full border border-zinc-300"
+            style={{ backgroundColor: color }}
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        sideOffset={8}
+        className="w-56 p-3.5 rounded-2xl bg-white/95 backdrop-blur-md border border-zinc-200/80 shadow-lg space-y-3.5"
+      >
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
+            <span>Stroke width</span>
+            <span className="tabular-nums text-zinc-800 bg-zinc-100 px-1.5 py-0.5 rounded-md">
+              {strokeWidth}px
+            </span>
           </div>
+          <Slider
+            value={[strokeWidth]}
+            onValueChange={handleSliderChange}
+            min={2}
+            max={24}
+            step={1}
+            aria-label="Stroke Width"
+            className="relative flex items-center select-none touch-none w-full h-5"
+          >
+            <SliderTrack className="bg-zinc-200 relative grow rounded-full h-1.5">
+              <SliderRange className="absolute bg-indigo-500 rounded-full h-full" />
+            </SliderTrack>
+            <SliderThumb className="block w-4 h-4 bg-white border-2 border-indigo-500 rounded-full shadow-sm hover:scale-110 transition-transform focus:outline-none" />
+          </Slider>
+        </div>
 
-          <DropdownMenuLabel className="h-full w-full flex justify-center items-center">
-            Color
-            <ColorPicker type="color" />
-          </DropdownMenuLabel>
-          {/* <DropdownMenuLabel className="h-full w-full flex justify-center items-center">
-            Background
-          <ColorPicker type="bg"/>
-          </DropdownMenuLabel> */}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-};
+        <div className="h-px bg-zinc-100" />
+
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-zinc-500">Stroke color</div>
+          <ColorPicker type="color" />
+        </div>
+
+        <div className="h-px bg-zinc-100" />
+
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-zinc-500">Canvas background</div>
+          <ColorPicker type="bg" />
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

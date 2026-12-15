@@ -1,118 +1,273 @@
 "use client"
 
+import { RealtimeClient } from "@/lib/realtime-client";
 import { CanvasMode, CanvasState, LayerType, Point } from "@/types/canvas";
-import { createContext, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useState } from "react";
 
 export interface DrawingElement {
-    id: string;
-    type: string;
-    x1?: number;
-    y1?: number;
-    x2?: number;
-    y2?: number;
-    points?: Point[];
+  id: string;
+  type: string;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  points?: Point[];
+  options?: any;
+  image?: any;
+  text?: string;
+  fontSize?: number;
+  dimensions: {
+    x: number;
+    y: number;
+    h: number;
+    w: number;
+    offsetX?: number;
+    offsetY?: number;
     options?: any;
-    image?: any;
-    text?: string;
-    dimensions: {
-        x: number;
-        y: number;
-        h: number;
-        w: number;
-        offsetX?: number;
-        offsetY?: number;
-        options?: any
-    }
-  }
+  };
+}
+
+export type HistoryAction =
+  | { type: "add"; elements: DrawingElement[] }
+  | { type: "delete"; elements: DrawingElement[] }
+  | { type: "clear"; elements: DrawingElement[] }
+  | { type: "update"; before: DrawingElement; after: DrawingElement };
 
 export interface DrawingContextType {
-    elements: Map<string, DrawingElement>;
-    setElements: (el: any) => void;
-    addElement: (element: DrawingElement) => void;
-    removeElement: (id: string) => void;
-    pause: () => void;
-    resume: () => void;
-    updateElement: (e: string, element:DrawingElement) => void;
-    canvasState: CanvasState;
-    setCanvasState: (newState: CanvasState) => void;
-    selection: DrawingElement | DrawingElement[] | undefined;
-    setSelection: (elements: any) => void;
-    selectedTool: string;
-    setSelectedTool: (tool :string) => void;
-    color: string;
-    setColor: (color: string) => void
-    strokeWidth: number;
-    setStrokeWidth: (width: number) => void
-    backgroundColor: string;
-    setBackgroundColor: (color: string) => void
-  }
+  elements: Map<string, DrawingElement>;
+  setElements: (el: any) => void;
+  addElement: (element: DrawingElement) => void;
+  removeElement: (id: string) => void;
+  removeElements: (ids: string[]) => void;
+  pause: () => void;
+  resume: () => void;
+  updateElement: (e: string, element: DrawingElement) => void;
+  canvasState: CanvasState;
+  setCanvasState: (newState: CanvasState) => void;
+  selection: DrawingElement | DrawingElement[] | undefined;
+  setSelection: (elements: any) => void;
+  selectedTool: string;
+  setSelectedTool: (tool: string) => void;
+  color: string;
+  setColor: (color: string) => void;
+  strokeWidth: number;
+  setStrokeWidth: (width: number) => void;
+  backgroundColor: string;
+  setBackgroundColor: (color: string) => void;
+  recordAction: (action: HistoryAction) => void;
+  undo: (socket?: RealtimeClient, boardId?: string) => void;
+  redo: (socket?: RealtimeClient, boardId?: string) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+}
 
-const DrawingContext = createContext<DrawingContextType | undefined>(undefined)
+const DrawingContext = createContext<DrawingContextType | undefined>(undefined);
 
-const DrawingProvider = ({children} : Readonly<{
-    children: React.ReactNode;
-  }>) => {
-    const [elements, setElements] = useState(new Map())
-    const [isPaused,setIsPaused] = useState(false)
-    const [canvasState,setCanvasState] = useState<CanvasState>({mode: CanvasMode.None, layerType: LayerType.None})
-    const [selection, setSelection] = useState<DrawingElement[]>([])
-    const [selectedTool, setSelectedTool] = useState('none')
-    const [color, setColor] = useState("#000000")
-    const [strokeWidth, setStrokeWidth] = useState(3)
-    const [backgroundColor, setBackgroundColor] = useState("#ffffff")
+const DrawingProvider = ({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) => {
+  const [elements, setElements] = useState(new Map<string, DrawingElement>());
+  const [isPaused, setIsPaused] = useState(false);
+  const [canvasState, setCanvasState] = useState<CanvasState>({
+    mode: CanvasMode.None,
+    layerType: LayerType.None,
+  });
+  const [selection, setSelection] = useState<DrawingElement[] | DrawingElement | undefined>([]);
+  const [selectedTool, setSelectedTool] = useState("none");
+  const [color, setColor] = useState("#000000");
+  const [strokeWidth, setStrokeWidth] = useState(3);
+  const [backgroundColor, setBackgroundColor] = useState("#ffffff");
+  const [undoStack, setUndoStack] = useState<HistoryAction[]>([]);
+  const [redoStack, setRedoStack] = useState<HistoryAction[]>([]);
 
-    const addElement = (element: DrawingElement | undefined) => {
-        if(isPaused){
-            return
+  const addElement = useCallback(
+    (element: DrawingElement | undefined) => {
+      if (isPaused || !element) {
+        return;
+      }
+      setElements((prevElements) => {
+        const newElements = new Map(prevElements);
+        newElements.set(element.id, element);
+        return newElements;
+      });
+    },
+    [isPaused]
+  );
+
+  const removeElement = useCallback((id: string) => {
+    setElements((prevElements) => {
+      const newElements = new Map(prevElements);
+      newElements.delete(id);
+      return newElements;
+    });
+  }, []);
+
+  const removeElements = useCallback((ids: string[]) => {
+    if (!ids || ids.length === 0) {
+      return;
+    }
+    setElements((prevElements) => {
+      let changed = false;
+      const newElements = new Map(prevElements);
+      for (const id of ids) {
+        if (newElements.delete(id)) {
+          changed = true;
         }
-        if(!element){
-            return
+      }
+      return changed ? newElements : prevElements;
+    });
+  }, []);
+
+  const updateElement = useCallback((id: string, element: DrawingElement) => {
+    if (!element || !id) {
+      return;
+    }
+    setElements((prevElements) => {
+      const newElements = new Map(prevElements);
+      newElements.set(id, element);
+      return newElements;
+    });
+  }, []);
+
+  const recordAction = useCallback((action: HistoryAction) => {
+    setUndoStack((prev) => [...prev, action]);
+    setRedoStack([]);
+  }, []);
+
+  const undo = useCallback(
+    (socket?: RealtimeClient, boardId?: string) => {
+      if (undoStack.length === 0) {
+        return;
+      }
+      const action = undoStack[undoStack.length - 1];
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((prev) => [...prev, action]);
+      setSelection(undefined);
+
+      if (action.type === "add") {
+        const ids = action.elements.map((el) => el.id);
+        removeElements(ids);
+        if (socket && boardId && ids.length > 0) {
+          socket.emit("delete-elements", { boardId, data: { ids } });
         }
-        setElements((prevElements) => {
-          const newElements = new Map(prevElements);
-          newElements.set(element.id, element);
-          return newElements;
+      } else if (action.type === "delete" || action.type === "clear") {
+        setElements((prev) => {
+          const next = new Map(prev);
+          for (const el of action.elements) {
+            next.set(el.id, el);
+          }
+          return next;
         });
-      };
-    
-      const removeElement = (id: string) => {
-        setElements((prevElements) => {
-          const newElements = new Map(prevElements);
-          newElements.delete(id);
-          return newElements;
-        });
-      };
-
-      const updateElement = (id: string, element: DrawingElement) => {
-        if(!element || !id){
-          return
+        if (socket && boardId) {
+          for (const el of action.elements) {
+            socket.emit("draw", { boardId, data: el });
+          }
         }
-        elements.set(id, element)
+      } else if (action.type === "update") {
+        updateElement(action.before.id, action.before);
+        if (socket && boardId) {
+          socket.emit("update-board", { boardId, data: action.before });
+        }
       }
+    },
+    [undoStack, removeElements, updateElement]
+  );
 
-      const pause = () => {
-        setIsPaused(true)
+  const redo = useCallback(
+    (socket?: RealtimeClient, boardId?: string) => {
+      if (redoStack.length === 0) {
+        return;
       }
+      const action = redoStack[redoStack.length - 1];
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((prev) => [...prev, action]);
+      setSelection(undefined);
 
-      const resume = () => {
-        setIsPaused(false)
+      if (action.type === "add") {
+        setElements((prev) => {
+          const next = new Map(prev);
+          for (const el of action.elements) {
+            next.set(el.id, el);
+          }
+          return next;
+        });
+        if (socket && boardId) {
+          for (const el of action.elements) {
+            socket.emit("draw", { boardId, data: el });
+          }
+        }
+      } else if (action.type === "delete") {
+        const ids = action.elements.map((el) => el.id);
+        removeElements(ids);
+        if (socket && boardId && ids.length > 0) {
+          socket.emit("delete-elements", { boardId, data: { ids } });
+        }
+      } else if (action.type === "clear") {
+        setElements(new Map());
+        if (socket && boardId) {
+          socket.emit("clear-board", { boardId });
+        }
+      } else if (action.type === "update") {
+        updateElement(action.after.id, action.after);
+        if (socket && boardId) {
+          socket.emit("update-board", { boardId, data: action.after });
+        }
       }
+    },
+    [redoStack, removeElements, updateElement]
+  );
 
-      return (
-        <DrawingContext.Provider value={{ elements,setElements, addElement, removeElement,pause , resume,updateElement,canvasState,
-        setCanvasState,setSelection, selection, selectedTool, setSelectedTool, color, setColor,strokeWidth, setStrokeWidth, backgroundColor, setBackgroundColor }}>
-          {children}
-        </DrawingContext.Provider>
-      );
+  const pause = () => {
+    setIsPaused(true);
+  };
 
-}   
+  const resume = () => {
+    setIsPaused(false);
+  };
+
+  return (
+    <DrawingContext.Provider
+      value={{
+        elements,
+        setElements,
+        addElement,
+        removeElement,
+        removeElements,
+        pause,
+        resume,
+        updateElement,
+        canvasState,
+        setCanvasState,
+        setSelection,
+        selection,
+        selectedTool,
+        setSelectedTool,
+        color,
+        setColor,
+        strokeWidth,
+        setStrokeWidth,
+        backgroundColor,
+        setBackgroundColor,
+        recordAction,
+        undo,
+        redo,
+        canUndo: undoStack.length > 0,
+        canRedo: redoStack.length > 0,
+      }}
+    >
+      {children}
+    </DrawingContext.Provider>
+  );
+};
 
 const useDrawingContext = () => {
-    const context = useContext(DrawingContext);
-    if (context === undefined) {
-      throw new Error('useDrawingContext must be used within a DrawingProvider');
-    }
-    return context;
-  };
-  
-  export { DrawingProvider, useDrawingContext };
+  const context = useContext(DrawingContext);
+  if (context === undefined) {
+    throw new Error("useDrawingContext must be used within a DrawingProvider");
+  }
+  return context;
+};
+
+export { DrawingProvider, useDrawingContext };

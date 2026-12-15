@@ -1,115 +1,167 @@
 import { cn } from "@/lib/utils";
 import { CanvasMode, CanvasState, LayerType } from "@/types/canvas";
-import { Circle, Minus, MousePointer2, Square, Type, Brush, Trash2, Eraser } from "lucide-react";
+import { Circle, Hand, Minus, MousePointer2, Square, Type, Brush, Trash2, Eraser } from "lucide-react";
 import { useDrawingContext } from "../context/drawing-context";
+import { PopoverAnchor, StrokeWidthPopover } from "./stroke-width-popover";
 import { RealtimeClient } from "@/lib/realtime-client";
+import { useRef, useState } from "react";
 
 interface ToolBarProps {
-    canvasState: CanvasState;
-    setCanvasState: (state: CanvasState) => void;
-    Clear: () => void;
-    socket?: RealtimeClient;
-    boardId?: string;
+  canvasState: CanvasState;
+  setCanvasState: (state: CanvasState) => void;
+  Clear: () => void;
+  socket?: RealtimeClient;
+  boardId?: string;
 }
 
-export const Sidebar = ({canvasState,setCanvasState, Clear,socket,boardId}: ToolBarProps) => {
+export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) => {
+  const { selectedTool, setSelectedTool, setSelection } = useDrawingContext();
+  const [strokePopover, setStrokePopover] = useState<PopoverAnchor | null>(null);
+  const lastTapRef = useRef<{ tool: string; time: number }>({ tool: "", time: 0 });
 
-    const {selectedTool, setSelectedTool, setSelection} = useDrawingContext()
+  const selectTool = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    tool: string,
+    nextState: CanvasState
+  ) => {
+    const now = Date.now();
+    const isDoubleTap =
+      lastTapRef.current.tool === tool && now - lastTapRef.current.time < 500;
+    lastTapRef.current = { tool, time: now };
 
-    const handlePointerDown = (e: any, tool: string, canvasState: CanvasState) => {
-        e.preventDefault()
-        setCanvasState(canvasState)
-        setSelectedTool(tool)
-        setSelection(undefined)
+    setCanvasState(nextState);
+    setSelectedTool(tool);
+    setSelection(undefined);
+
+    if (
+      isDoubleTap &&
+      (tool === "brush" || tool === "line" || tool === "rectangle" || tool === "ellipse" || tool === "text")
+    ) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      setStrokePopover((prev) =>
+        prev?.tool === tool
+          ? null
+          : {
+              tool,
+              top: rect.top,
+              left: rect.right + 10,
+            }
+      );
+    } else if (strokePopover && strokePopover.tool !== tool) {
+      setStrokePopover(null);
     }
+  };
 
-    return(
-        <div className="flex border-[#322560] border-2 mt-2 shadow-md rounded-lg lg:hidden shadow:md absolute left-0 h-auto w-16 ">
-            <div className="h-full flex flex-col justify-center items-center">
-                <div className={cn("m-2 p-2 hover:bg-[#b3aad5]", ( selectedTool === 'none' || (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.None)) && "bg-[#b3aad5]")}
-                    onPointerDown={(e) => {
-                        handlePointerDown(e,"none", {mode: CanvasMode.None, layerType: LayerType.None})
-                }}
-                >
-                    <MousePointer2 />
-                </div>
+  const isActive = (tool: string, layer: LayerType) =>
+    selectedTool === tool || (canvasState.mode === CanvasMode.None && canvasState.layerType === layer);
 
-            <div className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Brush) || selectedTool === 'brush') &&  "bg-[#b3aad5]")}
-                onPointerDown={(e) => {
-                    handlePointerDown(e,"brush", {mode: CanvasMode.None, layerType: LayerType.Brush})
-                }}
-            >
-                <Brush />
-                {/* <ContextMenu Icon={Brush}/> */}
-            </div>
+  const btnClass = (active: boolean) =>
+    cn(
+      "p-2 rounded-xl transition-all duration-150 cursor-pointer flex items-center justify-center",
+      active
+        ? "bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/80"
+        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+    );
 
-            <div className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Eraser) || selectedTool === 'eraser') &&  "bg-[#b3aad5]")}
-                onPointerDown={(e) => {
-                    handlePointerDown(e,"eraser", {mode: CanvasMode.None, layerType: LayerType.Eraser})
-                }}
-            >
-                <Eraser />
-                {/* <ContextMenu Icon={Eraser}/> */}
-            </div>
+  return (
+    <>
+    <div className="flex lg:hidden fixed left-2.5 top-1/2 -translate-y-1/2 z-20 flex-col items-center gap-1 p-1.5 select-none max-h-[calc(100dvh-7rem)] overflow-y-auto no-scrollbar bg-white/90 backdrop-blur-md border border-zinc-200/80 rounded-2xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
+      <button
+        type="button"
+        title="Select & Move"
+        className={btnClass(isActive("none", LayerType.None))}
+        onPointerDown={(e) => selectTool(e, "none", { mode: CanvasMode.None, layerType: LayerType.None })}
+      >
+        <MousePointer2 className="w-4 h-4" />
+      </button>
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Line})
-                    setSelectedTool('line')
-                }}
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Line) || selectedTool === 'line') && "bg-[#b3aad5]")}>
-                
-                <Minus />
-                {/* <ContextMenu Icon={Minus}/> */}
-            </div>
+      <button
+        type="button"
+        title="Pan (Hand)"
+        className={btnClass(isActive("pan", LayerType.Pan))}
+        onPointerDown={(e) => selectTool(e, "pan", { mode: CanvasMode.None, layerType: LayerType.Pan })}
+      >
+        <Hand className="w-4 h-4" />
+      </button>
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Rectangle})
-                    setSelectedTool('rectangle')
-                }} 
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Rectangle) || selectedTool === 'rectangle') && "bg-[#b3aad5]")} >
-                
-                <Square />
-                {/* <ContextMenu Icon={Square}/> */}
-            </div>
+      <button
+        type="button"
+        title="Brush (Double-click for stroke & color)"
+        className={btnClass(isActive("brush", LayerType.Brush))}
+        onPointerDown={(e) => selectTool(e, "brush", { mode: CanvasMode.None, layerType: LayerType.Brush })}
+      >
+        <Brush className="w-4 h-4" />
+      </button>
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Ellipse})
-                    setSelectedTool('ellipse')
-                }}
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Ellipse) || selectedTool === 'ellipse') && "bg-[#b3aad5]")} >
-                
-                <Circle />
-                {/* <ContextMenu Icon={Circle}/> */}
-            </div>
+      <button
+        type="button"
+        title="Eraser"
+        className={btnClass(isActive("eraser", LayerType.Eraser))}
+        onPointerDown={(e) => selectTool(e, "eraser", { mode: CanvasMode.None, layerType: LayerType.Eraser })}
+      >
+        <Eraser className="w-4 h-4" />
+      </button>
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Text})
-                    setSelectedTool('text')
-                }} 
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Text) || selectedTool === 'text') && "bg-[#b3aad5]")}>
+      <div className="h-px w-5 bg-zinc-200 my-0.5" />
 
-                <Type />
-            </div>
-            <div  onPointerDown={Clear}
-                className={"m-2 p-2 hover:bg-[#b3aad5]"}
-            >
-            <Trash2/>
-            </div>
-            {/* <div className="border-none" 
-                onPointerDown={(e) => {
-                e.preventDefault()
-            }}>
-                <ColorPicker />
-            </div> */}
+      <button
+        type="button"
+        title="Line (Double-click for stroke & color)"
+        className={btnClass(isActive("line", LayerType.Line))}
+        onPointerDown={(e) => selectTool(e, "line", { mode: CanvasMode.None, layerType: LayerType.Line })}
+      >
+        <Minus className="w-4 h-4" />
+      </button>
 
-            </div>
+      <button
+        type="button"
+        title="Rectangle (Double-click for stroke & color)"
+        className={btnClass(isActive("rectangle", LayerType.Rectangle))}
+        onPointerDown={(e) => selectTool(e, "rectangle", { mode: CanvasMode.None, layerType: LayerType.Rectangle })}
+      >
+        <Square className="w-4 h-4" />
+      </button>
 
+      <button
+        type="button"
+        title="Ellipse (Double-click for stroke & color)"
+        className={btnClass(isActive("ellipse", LayerType.Ellipse))}
+        onPointerDown={(e) => selectTool(e, "ellipse", { mode: CanvasMode.None, layerType: LayerType.Ellipse })}
+      >
+        <Circle className="w-4 h-4" />
+      </button>
 
-        </div>
-    )
+      <button
+        type="button"
+        title="Text (Double-click for color)"
+        className={btnClass(isActive("text", LayerType.Text))}
+        onPointerDown={(e) => selectTool(e, "text", { mode: CanvasMode.None, layerType: LayerType.Text })}
+      >
+        <Type className="w-4 h-4" />
+      </button>
 
-}
+      <div className="h-px w-5 bg-zinc-200 my-0.5" />
+
+      <button
+        type="button"
+        title="Clear board"
+        onPointerDown={(e) => {
+          e.preventDefault();
+          Clear();
+        }}
+        className="p-2 rounded-xl text-zinc-500 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+      >
+        <Trash2 className="w-4 h-4" />
+      </button>
+    </div>
+
+    {strokePopover && (
+      <StrokeWidthPopover
+        anchor={strokePopover}
+        onClose={() => setStrokePopover(null)}
+        showStrokeWidth={strokePopover.tool !== "text"}
+      />
+    )}
+    </>
+  );
+};

@@ -66,10 +66,11 @@ export class Shape {
       }
 
       
+      this.ctx.lineCap = "round"
+      this.ctx.lineJoin = "round"
       this.ctx.beginPath();
       this.ctx.moveTo(x1, y1);
       this.ctx.lineTo(x2, y2);
-      this.ctx.closePath()
       this.ctx.stroke()
 
       this.ctx.restore()
@@ -90,7 +91,7 @@ export class Shape {
     }
 
     rectangle(x,y,w,h,options,dimensions, id){
-      if(!this.ctx || !x || !y){
+      if(!this.ctx || x === undefined || x === null || y === undefined || y === null){
         return;
       }
 
@@ -113,8 +114,12 @@ export class Shape {
 
       this.type = "rectangle"
       
+      const cornerRadius = Math.min(12, Math.abs(w) * 0.2, Math.abs(h) * 0.2)
+      this.ctx.lineCap = "round"
+      this.ctx.lineJoin = "round"
       this.ctx.beginPath()
-      this.ctx.strokeRect(x,y,w,h)
+      this.ctx.roundRect(x, y, w, h, cornerRadius)
+      this.ctx.stroke()
 
       this.ctx.restore()
 
@@ -131,7 +136,7 @@ export class Shape {
    
     ellipse(x,y,w,h,options,dimensions,id){
 
-      if(!this.ctx || !x || !y){
+      if(!this.ctx || x === undefined || x === null || y === undefined || y === null){
         return;
       }
 
@@ -155,8 +160,10 @@ export class Shape {
       this.style(options)
 
 
+      this.ctx.lineCap = "round"
+      this.ctx.lineJoin = "round"
       this.ctx.beginPath()
-      this.ctx.ellipse((x+ (x+w))/2, (y+(y+h))/2, w/2, h/2, 0, 0,2 * Math.PI,)
+      this.ctx.ellipse((x+ (x+w))/2, (y+(y+h))/2, Math.max(0.5, Math.abs(w/2)), Math.max(0.5, Math.abs(h/2)), 0, 0,2 * Math.PI,)
       this.ctx.stroke()
 
       this.ctx.restore()
@@ -171,19 +178,21 @@ export class Shape {
 
     }
 
-    textBox(x,y,w,h,text,options,dimensions,id){
+    textBox(x,y,w,h,text,options,dimensions,id,fontSize){
       this.type = "text"
       this.text = text
       this.x = x
       this.y = y
 
-      w = w ? w : text.length*100
+      const effectiveFontSize = fontSize || (h && h > 0 ? h : 40)
+      const measuredFallback = text ? text.length * effectiveFontSize * 0.6 : 0
+      w = w ? w : measuredFallback
 
       let config= {
         x: x,
         y: y,
         w: w ,
-        h: h || 40       
+        h: h || effectiveFontSize       
       }
 
       this.ctx.save()
@@ -198,16 +207,17 @@ export class Shape {
 
       }
 
-      this.ctx.textBaseLine = "top"
-      this.ctx.font = "48px serif"
+      this.ctx.textBaseline = "top"
+      this.ctx.font = `${effectiveFontSize}px serif`
       
-      this.ctx.fillText(text,x,y+40,w)
+      this.ctx.fillText(text,x,y)
       
       this.ctx.restore()
 
       const ele = {
         id: id || this.idGen(),
         text: this.text,
+        fontSize: effectiveFontSize,
         type : this.type,
         dimensions: config,
         options: (options ? options : this.options)
@@ -300,7 +310,7 @@ export class Shape {
     }
 
     img(x,y,w,h,image,dimensions,id){
-      if(!this.ctx || !x || !y){
+      if(!this.ctx || x === undefined || x === null || y === undefined || y === null || !image){
         return;
       }
 
@@ -320,8 +330,34 @@ export class Shape {
       }
 
       this.type = "image"
-      
-      this.ctx.drawImage(image, x, y,w,h);
+
+      let imageSrc = typeof image === "string" ? image : image.src
+      let drawable = null
+
+      if (typeof image === "string") {
+        if (!Shape.imageCache) {
+          Shape.imageCache = new Map()
+        }
+        const cached = Shape.imageCache.get(image)
+        if (cached && cached.complete) {
+          drawable = cached
+        } else if (!cached && typeof Image !== "undefined") {
+          const imgEl = new Image()
+          imgEl.onload = () => {
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new Event("canvas-image-loaded"))
+            }
+          }
+          imgEl.src = image
+          Shape.imageCache.set(image, imgEl)
+        }
+      } else {
+        drawable = image
+      }
+
+      if (drawable) {
+        this.ctx.drawImage(drawable, x, y, w, h)
+      }
 
       this.ctx.restore()
 
@@ -329,13 +365,13 @@ export class Shape {
         id: id || this.idGen(),
         type: this.type,
         dimensions: config,
-        image: image
+        image: imageSrc
       }
     
       return ele
     }
 
-    draw(elements){
+    draw(elements, dimmedIds){
       if(!elements || elements.size <=0 ){
         return
       }
@@ -344,33 +380,44 @@ export class Shape {
         if(!el){
               return
             }
-            const shape = el.type
-    
-            switch(shape){
-              case "rectangle":
-                const rect = this.rectangle(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id)
-                return rect
-              case "line":
-                const line = this.line(el.x1,el.y1,el.x2,el.y2,el.options,el.dimensions, el.id)
-                return line  
-              case "ellipse":
-                const ellipse = this.ellipse(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id)
-                return ellipse
-              case "text":
-                const text = this.textBox(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.text,el.options,el.dimensions,el.id)
-                return text
-              case "brush":
-                const brush = this.brush(el.dimensions.x, el.dimensions.y, el.dimensions.w, el.dimensions.h, el.points, el.options,el.dimensions,el.id)
-                return brush
-              case "eraser":
-                const eraser = this.eraser(el.dimensions.x, el.dimensions.y, el.dimensions.w, el.dimensions.h, el.points, el.options,el.dimensions,el.id)
-              return eraser
-              case "image":
-                const image = this.img(el.dimensions.x, el.dimensions.y, el.dimensions.w, el.dimensions.h, el.image,el.dimensions,el.id)
-              return image
-              
-              default:
-                return
+            const isDimmed = dimmedIds && dimmedIds.has(el.id)
+            if (isDimmed) {
+              this.ctx.save()
+              this.ctx.globalAlpha = 0.25
+            }
+            try {
+              const shape = el.type
+      
+              switch(shape){
+                case "rectangle":
+                  const rect = this.rectangle(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id)
+                  return rect
+                case "line":
+                  const line = this.line(el.x1,el.y1,el.x2,el.y2,el.options,el.dimensions, el.id)
+                  return line  
+                case "ellipse":
+                  const ellipse = this.ellipse(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id)
+                  return ellipse
+                case "text":
+                  const text = this.textBox(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.text,el.options,el.dimensions,el.id,el.fontSize)
+                  return text
+                case "brush":
+                  const brush = this.brush(el.dimensions.x, el.dimensions.y, el.dimensions.w, el.dimensions.h, el.points, el.options,el.dimensions,el.id)
+                  return brush
+                case "eraser":
+                  const eraser = this.eraser(el.dimensions.x, el.dimensions.y, el.dimensions.w, el.dimensions.h, el.points, el.options,el.dimensions,el.id)
+                return eraser
+                case "image":
+                  const image = this.img(el.dimensions.x, el.dimensions.y, el.dimensions.w, el.dimensions.h, el.image,el.dimensions,el.id)
+                return image
+                
+                default:
+                  return
+              }
+            } finally {
+              if (isDimmed) {
+                this.ctx.restore()
+              }
             }
 
 

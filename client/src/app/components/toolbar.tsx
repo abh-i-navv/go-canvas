@@ -1,174 +1,269 @@
 import { cn } from "@/lib/utils";
 import { CanvasMode, CanvasState, LayerType } from "@/types/canvas";
-import { Circle, Minus, MousePointer2, Square, Type, Pencil, Undo2, Redo2, Brush, Cross, Trash2, Eraser, Menu, Settings } from "lucide-react";
+import {
+  Circle,
+  Hand,
+  Minus,
+  MousePointer2,
+  Square,
+  Type,
+  Undo2,
+  Redo2,
+  Brush,
+  Trash2,
+  Eraser,
+  SlidersHorizontal,
+} from "lucide-react";
 import { useDrawingContext } from "../context/drawing-context";
 import { Sidebar } from "./sidebar";
-import { useState } from "react";
-import { ColorPicker } from "./color-picker";
 import { ContextMenu } from "./context-menu";
+import { PopoverAnchor, StrokeWidthPopover } from "./stroke-width-popover";
 import { RealtimeClient } from "@/lib/realtime-client";
+import { useRef, useState } from "react";
 
 interface ToolBarProps {
-    canvasState: CanvasState;
-    setCanvasState: (state: CanvasState) => void;
-    socket?: RealtimeClient;
-    boardId?: string;
+  canvasState: CanvasState;
+  setCanvasState: (state: CanvasState) => void;
+  socket?: RealtimeClient;
+  boardId?: string;
 }
 
-export const ToolBar = ({canvasState,setCanvasState, socket,boardId}: ToolBarProps) => {
+export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBarProps) => {
+  const {
+    selectedTool,
+    setSelectedTool,
+    elements,
+    setSelection,
+    setElements,
+    recordAction,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+  } = useDrawingContext();
+  const [strokePopover, setStrokePopover] = useState<PopoverAnchor | null>(null);
+  const lastTapRef = useRef<{ tool: string; time: number }>({ tool: "", time: 0 });
 
-    const {selectedTool, setSelectedTool,elements,removeElement,addElement, setSelection, setElements} = useDrawingContext()
-    const [history, setHistory] = useState<any>([])
-    const [color, setColor] = useState("#000")
+  const handleToolPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    tool: string,
+    nextState: CanvasState
+  ) => {
+    const now = Date.now();
+    const isDoubleTap =
+      lastTapRef.current.tool === tool && now - lastTapRef.current.time < 500;
+    lastTapRef.current = { tool, time: now };
 
-    const Undo = () => {
-        if(!elements){
-            return
-        }
-        const n = elements.size
+    setCanvasState(nextState);
+    setSelectedTool(tool);
+    setSelection(undefined);
 
-        if(n <=0 ){
-            return
-        }
-        const getLastValueInMap = (elements: any) => {
-            return [...elements][n-1][1]}
-        getLastValueInMap(elements)
-        const lastEle = getLastValueInMap(elements);
-        setSelection(undefined)
-        
-        setHistory((history: any) => [...history, lastEle])
-        removeElement(lastEle.id)   
-        
+    if (
+      isDoubleTap &&
+      (tool === "brush" || tool === "line" || tool === "rectangle" || tool === "ellipse" || tool === "text")
+    ) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      setStrokePopover((prev) =>
+        prev?.tool === tool
+          ? null
+          : {
+              tool,
+              top: rect.bottom + 10,
+              left: rect.left + rect.width / 2 - 104,
+            }
+      );
+    } else if (strokePopover && strokePopover.tool !== tool) {
+      setStrokePopover(null);
     }
+  };
 
-    const Redo = () => {
-        if(history.length){
-            const lastEle = history.pop()
-            addElement(lastEle!)
-        }
+  const Undo = () => {
+    undo(socket, boardId);
+  };
+
+  const Redo = () => {
+    redo(socket, boardId);
+  };
+
+  const Clear = () => {
+    if (!elements || elements.size === 0) {
+      return;
     }
-
-    const Clear = () => {
-        if(!elements){
-            return
-        }
-        let array = Array.from(elements, ([name, value]) => (value))
-        setHistory(array)
-        setElements(new Map())
-        setSelection(undefined)
-
+    const snapshot = Array.from(elements.values());
+    recordAction({ type: "clear", elements: snapshot });
+    setElements(new Map());
+    setSelection(undefined);
+    if (socket && boardId) {
+      socket.emit("clear-board", { boardId });
     }
+  };
 
-    const handlePointerDown = (e: any, tool: string, canvasState: CanvasState) => {
-        e.preventDefault()
-        setCanvasState(canvasState)
-        setSelectedTool(tool)
-        setSelection(undefined)
-    }
+  const selectTool = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    tool: string,
+    nextState: CanvasState
+  ) => {
+    handleToolPointerDown(e, tool, nextState);
+  };
 
-    return(
-        <>
-        <Sidebar canvasState={canvasState} setCanvasState={setCanvasState} Clear={Clear}/>
-        <div className="hidden lg:flex absolute top-0 border-2 border-[#322560] z-10 bg-[#fafafa] rounded-xl mt-2 shadow-md">
-            <div className="h-full flex justify-center items-center">
-                <div className={cn("m-2 p-2 hover:bg-[#b3aad5]", ( selectedTool === 'none' || (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.None)) && "bg-[#b3aad5]")}
-                    onPointerDown={(e) => {
-                        handlePointerDown(e,"none", {mode: CanvasMode.None, layerType: LayerType.None})
-                }}
-                >
-                    <MousePointer2 />
-                </div>
+  const isActive = (tool: string, layer: LayerType) =>
+    selectedTool === tool || (canvasState.mode === CanvasMode.None && canvasState.layerType === layer);
 
-            <div className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Brush) || selectedTool === 'brush') &&  "bg-[#b3aad5]")}
-                onPointerDown={(e) => {
-                    handlePointerDown(e,"brush", {mode: CanvasMode.None, layerType: LayerType.Brush})
-                }}
-            >
-                <Brush />
-                {/* <ContextMenu Icon={Brush}/> */}
-            </div>
+  const toolBtnClass = (active: boolean) =>
+    cn(
+      "p-2 rounded-xl transition-all duration-150 cursor-pointer flex items-center justify-center",
+      active
+        ? "bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/80 shadow-xs"
+        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+    );
 
-            <div className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Eraser) || selectedTool === 'eraser') &&  "bg-[#b3aad5]")}
-                onPointerDown={(e) => {
-                    handlePointerDown(e,"eraser", {mode: CanvasMode.None, layerType: LayerType.Eraser})
-                }}
-            >
-                <Eraser />
-                {/* <ContextMenu Icon={Eraser}/> */}
-            </div>
+  return (
+    <>
+      <Sidebar canvasState={canvasState} setCanvasState={setCanvasState} Clear={Clear} socket={socket} boardId={boardId} />
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Line})
-                    setSelectedTool('line')
-                }}
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Line) || selectedTool === 'line') && "bg-[#b3aad5]")}>
-                
-                <Minus />
-                {/* <ContextMenu Icon={Minus}/> */}
-            </div>
+      {/* Centered floating main toolbar */}
+      <div className="hidden lg:flex fixed top-3 left-1/2 -translate-x-1/2 z-20 items-center gap-1 px-2 py-1.5 select-none bg-white/90 backdrop-blur-md border border-zinc-200/80 rounded-2xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
+        <button
+          type="button"
+          title="Select & Move"
+          className={toolBtnClass(isActive("none", LayerType.None))}
+          onPointerDown={(e) => selectTool(e, "none", { mode: CanvasMode.None, layerType: LayerType.None })}
+        >
+          <MousePointer2 className="w-4 h-4" />
+        </button>
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Rectangle})
-                    setSelectedTool('rectangle')
-                }} 
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Rectangle) || selectedTool === 'rectangle') && "bg-[#b3aad5]")} >
-                
-                <Square />
-                {/* <ContextMenu Icon={Square}/> */}
-            </div>
+        <button
+          type="button"
+          title="Pan (Hand)"
+          className={toolBtnClass(isActive("pan", LayerType.Pan))}
+          onPointerDown={(e) => selectTool(e, "pan", { mode: CanvasMode.None, layerType: LayerType.Pan })}
+        >
+          <Hand className="w-4 h-4" />
+        </button>
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Ellipse})
-                    setSelectedTool('ellipse')
-                }}
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Ellipse) || selectedTool === 'ellipse') && "bg-[#b3aad5]")} >
-                
-                <Circle />
-                {/* <ContextMenu Icon={Circle}/> */}
-            </div>
+        <div className="w-px h-5 bg-zinc-200 mx-1" />
 
-            <div onPointerDown={(e) => {
-                e.preventDefault()
-                setCanvasState({mode: CanvasMode.None, layerType: LayerType.Text})
-                    setSelectedTool('text')
-                }} 
-                className={cn("m-2 p-2 hover:bg-[#b3aad5]", ((canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Text) || selectedTool === 'text') && "bg-[#b3aad5]")}>
+        <button
+          type="button"
+          title="Brush (Double-click for stroke & color)"
+          className={toolBtnClass(isActive("brush", LayerType.Brush))}
+          onPointerDown={(e) => selectTool(e, "brush", { mode: CanvasMode.None, layerType: LayerType.Brush })}
+        >
+          <Brush className="w-4 h-4" />
+        </button>
 
-                <Type />
-            </div>
-            <div  onPointerDown={Clear}
-                className={"m-2 p-2 hover:bg-[#b3aad5]"}
-            >
-            <Trash2/>
-            </div>
-            {/* <div className="border-none" 
-                onPointerDown={(e) => {
-                e.preventDefault()
-            }}>
-                <ColorPicker />
-            </div> */}
+        <button
+          type="button"
+          title="Eraser"
+          className={toolBtnClass(isActive("eraser", LayerType.Eraser))}
+          onPointerDown={(e) => selectTool(e, "eraser", { mode: CanvasMode.None, layerType: LayerType.Eraser })}
+        >
+          <Eraser className="w-4 h-4" />
+        </button>
 
-            </div>
+        <div className="w-px h-5 bg-zinc-200 mx-1" />
 
-        </div>
-        <div className='flex absolute top-0 right-0 ' >
-        <div className='m-2 border-[#322560] border-2 cursor-pointer rounded-lg hover:bg-[#b3aad5] z-10' onPointerDown={Undo} >
-            <Undo2 className='' size={30}/>
-        </div>
+        <button
+          type="button"
+          title="Line (Double-click for stroke & color)"
+          className={toolBtnClass(isActive("line", LayerType.Line))}
+          onPointerDown={(e) => selectTool(e, "line", { mode: CanvasMode.None, layerType: LayerType.Line })}
+        >
+          <Minus className="w-4 h-4" />
+        </button>
 
-        <div className='m-2 cursor-pointer border-[#322560] border-2 rounded-lg hover:bg-[#b3aad5] z-10' onPointerDown={Redo}>
-            <Redo2 className='' size={30}/>
-        </div>
-        </div>
+        <button
+          type="button"
+          title="Rectangle (Double-click for stroke & color)"
+          className={toolBtnClass(isActive("rectangle", LayerType.Rectangle))}
+          onPointerDown={(e) => selectTool(e, "rectangle", { mode: CanvasMode.None, layerType: LayerType.Rectangle })}
+        >
+          <Square className="w-4 h-4" />
+        </button>
 
-        <div className="top-2 left-2 m-2 p-2 absolute">
-            <ContextMenu Icon={Settings}/>
-        </div>
-        
-        </>
-    )
+        <button
+          type="button"
+          title="Ellipse (Double-click for stroke & color)"
+          className={toolBtnClass(isActive("ellipse", LayerType.Ellipse))}
+          onPointerDown={(e) => selectTool(e, "ellipse", { mode: CanvasMode.None, layerType: LayerType.Ellipse })}
+        >
+          <Circle className="w-4 h-4" />
+        </button>
 
-}
+        <button
+          type="button"
+          title="Text (Double-click for color)"
+          className={toolBtnClass(isActive("text", LayerType.Text))}
+          onPointerDown={(e) => selectTool(e, "text", { mode: CanvasMode.None, layerType: LayerType.Text })}
+        >
+          <Type className="w-4 h-4" />
+        </button>
+
+        <div className="w-px h-5 bg-zinc-200 mx-1" />
+
+        <button
+          type="button"
+          title="Clear board"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            Clear();
+          }}
+          className="p-2 rounded-xl text-zinc-500 hover:bg-red-50 hover:text-red-600 transition-all duration-150 cursor-pointer flex items-center justify-center"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Top-right undo/redo pill */}
+      <div className="fixed top-3 right-3 z-20 flex items-center gap-0.5 p-1 bg-white/90 backdrop-blur-md border border-zinc-200/80 rounded-xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
+        <button
+          type="button"
+          title="Undo (Ctrl+Z)"
+          disabled={!canUndo}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            Undo();
+          }}
+          className={cn(
+            "p-2 rounded-lg transition-colors",
+            canUndo
+              ? "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
+              : "text-zinc-300 cursor-not-allowed"
+          )}
+        >
+          <Undo2 className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          title="Redo (Ctrl+Y)"
+          disabled={!canRedo}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            Redo();
+          }}
+          className={cn(
+            "p-2 rounded-lg transition-colors",
+            canRedo
+              ? "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
+              : "text-zinc-300 cursor-not-allowed"
+          )}
+        >
+          <Redo2 className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Top-left style settings */}
+      <div className="fixed top-3 left-3 z-20">
+        <ContextMenu Icon={SlidersHorizontal} />
+      </div>
+
+      {strokePopover && (
+        <StrokeWidthPopover
+          anchor={strokePopover}
+          onClose={() => setStrokePopover(null)}
+          showStrokeWidth={strokePopover.tool !== "text"}
+        />
+      )}
+    </>
+  );
+};
