@@ -21,7 +21,15 @@ import { SelectionStyleBar } from './selection-style-bar';
 import { RenderCanvas } from './render';
 import { RealtimeClient } from '@/lib/realtime-client';
 
-export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?: string }) => {
+export const Canvas = ({
+  socket,
+  boardId,
+  isReadOnly = false,
+}: {
+  socket?: RealtimeClient;
+  boardId?: string;
+  isReadOnly?: boolean;
+}) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const {
@@ -57,6 +65,8 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
   }>({ beforeMap: new Map(), addedIds: new Set() });
   const elementsRef = useRef(elements);
   elementsRef.current = elements;
+  const hasHydratedLocalRef = useRef(false);
+  const skipFirstSaveRef = useRef(true);
   const inputRef = useRef<HTMLInputElement>(null);
   const [currText, setCurrText] = useState<string>('');
 
@@ -86,6 +96,16 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
 
   const activeLayerType = 'layerType' in canvasState ? canvasState.layerType : undefined;
 
+  // Switch to Pan and clear selection when room becomes read-only
+  useEffect(() => {
+    if (isReadOnly) {
+      setSelection(undefined);
+      setCurrEle(undefined);
+      setEraserPreviewEle(null);
+      setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Pan });
+    }
+  }, [isReadOnly, setCanvasState, setSelection]);
+
   // Clear eraser preview when switching away from Eraser tool
   useEffect(() => {
     if (activeLayerType !== LayerType.Eraser) {
@@ -103,12 +123,18 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     if (boardId) {
       return;
     }
-    const localEle = localStorage.getItem('elements');
-    if (localEle) {
-      const storageEle = deserializeMap(localEle);
-      if (storageEle) {
-        setElements(storageEle);
+    try {
+      const localEle = localStorage.getItem('elements');
+      if (localEle) {
+        const storageEle = deserializeMap(localEle);
+        if (storageEle) {
+          setElements(storageEle);
+        }
       }
+    } catch {
+      // Ignore malformed localStorage
+    } finally {
+      hasHydratedLocalRef.current = true;
     }
   }, [boardId, setElements]);
 
@@ -138,6 +164,22 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     const handleBoardState = (data: any) => {
       if (!Array.isArray(data)) {
         return;
+      }
+      if (data.length === 0 && boardId) {
+        const seededRaw = localStorage.getItem(`seed-board:${boardId}`);
+        if (seededRaw) {
+          localStorage.removeItem(`seed-board:${boardId}`);
+          const seededMap = deserializeMap(seededRaw);
+          if (seededMap && seededMap.size > 0) {
+            setElements(seededMap);
+            seededMap.forEach((el) => {
+              socket.emit('draw', { boardId, data: el });
+            });
+            setSelection(undefined);
+            setCurrEle(undefined);
+            return;
+          }
+        }
       }
       const hydrated = new Map<string, DrawingElement>();
       for (const el of data) {
@@ -340,6 +382,10 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
           origin: { x: e.clientX, y: e.clientY },
           initialCamera: { ...camera },
         });
+        return;
+      }
+
+      if (isReadOnly) {
         return;
       }
 
@@ -940,6 +986,10 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         return;
       }
 
+      if (isReadOnly) {
+        return;
+      }
+
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElement) {
         e.preventDefault();
         const liveTarget = elements.get(selectedElement.id) ?? selectedElement;
@@ -954,7 +1004,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     };
 
     const onPaste = (event: ClipboardEvent) => {
-      if (!ctx) {
+      if (!ctx || isReadOnly) {
         return;
       }
       const activeTag = document.activeElement?.tagName;
@@ -1031,6 +1081,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     selectedElement,
     backgroundColor,
     eraserMode,
+    isReadOnly,
     socket,
     boardId,
     addElement,
@@ -1076,17 +1127,36 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
   }, []);
 
   useEffect(() => {
-    if (boardId) {
+    if (boardId || !hasHydratedLocalRef.current) {
       return;
     }
+    if (skipFirstSaveRef.current) {
+      skipFirstSaveRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem('elements', serializeMap(elements));
+      } catch {
+        // Ignore quota errors
+      }
+    }, 250);
+
     const saveElementToLocal = () => {
-      localStorage.setItem('elements', serializeMap(elements));
+      try {
+        localStorage.setItem('elements', serializeMap(elementsRef.current));
+      } catch {
+        // Ignore quota errors
+      }
     };
 
     window.addEventListener('beforeunload', saveElementToLocal);
+    window.addEventListener('pagehide', saveElementToLocal);
 
     return () => {
+      clearTimeout(timer);
       window.removeEventListener('beforeunload', saveElementToLocal);
+      window.removeEventListener('pagehide', saveElementToLocal);
     };
   }, [elements, boardId]);
 
@@ -1131,13 +1201,15 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         WebkitTouchCallout: 'none',
       }}
     >
-      <ToolBar
-        canvasState={canvasState}
-        setCanvasState={setCanvasState}
-        socket={socket}
-        boardId={boardId}
-      />
-      {selectedElement && canvasState.mode === CanvasMode.None && (
+      {!isReadOnly && (
+        <ToolBar
+          canvasState={canvasState}
+          setCanvasState={setCanvasState}
+          socket={socket}
+          boardId={boardId}
+        />
+      )}
+      {!isReadOnly && selectedElement && canvasState.mode === CanvasMode.None && (
         <SelectionStyleBar
           element={selectedElement}
           socket={socket}

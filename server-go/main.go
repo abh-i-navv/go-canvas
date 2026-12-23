@@ -1,12 +1,29 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"sync"
+	"syscall"
+	"time"
+
+	"canvas-backend/internal/database"
 
 	"github.com/gorilla/websocket"
+	"github.com/joho/godotenv"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	idleFlushDelay = 2 * time.Second
+	maxFlushWait   = 12 * time.Second
 )
 
 type Message struct {
@@ -16,10 +33,12 @@ type Message struct {
 }
 
 type Client struct {
-	ID      string
-	Conn    *websocket.Conn
-	RoomID  string
-	writeMu sync.Mutex
+	ID         string
+	Conn       *websocket.Conn
+	RoomID     string
+	Authorized bool
+	IsHost     bool
+	writeMu    sync.Mutex
 }
 
 func (c *Client) SendJSON(v any) error {
@@ -29,15 +48,30 @@ func (c *Client) SendJSON(v any) error {
 }
 
 type BoardState struct {
-	Elements map[string]json.RawMessage
-	Order    []string
+	Elements     map[string]json.RawMessage
+	Order        []string
+	ReadOnly     bool
+	HostToken    string
+	PasscodeHash string
+	Dirty        bool
+	FirstDirtyAt time.Time
+	IdleTimer    *time.Timer
 }
 
-func newBoardState() *BoardState {
+func newBoardState(hostToken string) *BoardState {
 	return &BoardState{
-		Elements: make(map[string]json.RawMessage),
-		Order:    make([]string, 0),
+		Elements:  make(map[string]json.RawMessage),
+		Order:     make([]string, 0),
+		HostToken: hostToken,
 	}
+}
+
+func generateToken() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return time.Now().Format("20060102150405.000000")
+	}
+	return hex.EncodeToString(b)
 }
 
 type elementIDPayload struct {
@@ -47,6 +81,18 @@ type elementIDPayload struct {
 type deletePayload struct {
 	ID  string   `json:"id"`
 	IDs []string `json:"ids"`
+}
+
+type joinPayload struct {
+	HostToken string `json:"hostToken"`
+	Passcode  string `json:"passcode"`
+}
+
+type setRoomLockPayload struct {
+	HostToken     string `json:"hostToken"`
+	ReadOnly      *bool  `json:"readOnly"`
+	Passcode      string `json:"passcode"`
+	ClearPasscode bool   `json:"clearPasscode"`
 }
 
 var (
@@ -59,6 +105,7 @@ var (
 	rooms   = make(map[string]map[*Client]bool)
 	boards  = make(map[string]*BoardState)
 	mutex   = sync.Mutex{}
+	store   *database.Store
 )
 
 func handleConnections(w http.ResponseWriter, r *http.Request) {
@@ -82,13 +129,11 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 	for {
 		var msg Message
 		err := conn.ReadJSON(&msg)
-
 		if err != nil {
 			log.Println("Disconnected:", client.ID)
 			removeClient(client)
 			return
 		}
-
 		handleEvent(client, msg)
 	}
 }
@@ -96,9 +141,15 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 func handleEvent(client *Client, msg Message) {
 	switch msg.Type {
 	case "join-room":
-		joinRoom(client, msg.BoardID)
+		joinRoom(client, msg.BoardID, msg.Data)
+
+	case "set-room-lock":
+		handleSetRoomLock(client, msg.BoardID, msg.Data)
 
 	case "clear-board":
+		if !canClientMutate(client, msg.BoardID) {
+			return
+		}
 		clearBoard(msg.BoardID)
 		broadcastToRoom(client, msg.BoardID, Message{
 			Type:    "clear-board",
@@ -106,6 +157,9 @@ func handleEvent(client *Client, msg Message) {
 		})
 
 	case "board-action":
+		if !canClientMutate(client, msg.BoardID) {
+			return
+		}
 		broadcastToRoom(client, msg.BoardID, Message{
 			Type:    "undo-redo",
 			BoardID: msg.BoardID,
@@ -113,6 +167,9 @@ func handleEvent(client *Client, msg Message) {
 		})
 
 	case "cursor-presence":
+		if !client.Authorized {
+			return
+		}
 		broadcastToRoom(client, msg.BoardID, Message{
 			Type:    "cursor-data",
 			BoardID: msg.BoardID,
@@ -120,6 +177,9 @@ func handleEvent(client *Client, msg Message) {
 		})
 
 	case "cursor-leave":
+		if !client.Authorized {
+			return
+		}
 		broadcastToRoom(client, msg.BoardID, Message{
 			Type:    "cursor-leave",
 			BoardID: msg.BoardID,
@@ -127,6 +187,9 @@ func handleEvent(client *Client, msg Message) {
 		})
 
 	case "draw":
+		if !canClientMutate(client, msg.BoardID) {
+			return
+		}
 		upsertBoardElement(msg.BoardID, msg.Data)
 		broadcastToRoom(client, msg.BoardID, Message{
 			Type:    "draw-data",
@@ -135,6 +198,9 @@ func handleEvent(client *Client, msg Message) {
 		})
 
 	case "update-board":
+		if !canClientMutate(client, msg.BoardID) {
+			return
+		}
 		upsertBoardElement(msg.BoardID, msg.Data)
 		broadcastToRoom(client, msg.BoardID, Message{
 			Type:    "update-data",
@@ -143,6 +209,9 @@ func handleEvent(client *Client, msg Message) {
 		})
 
 	case "delete-element", "delete-elements":
+		if !canClientMutate(client, msg.BoardID) {
+			return
+		}
 		ids := extractDeleteIDs(msg.Data)
 		if len(ids) == 0 {
 			return
@@ -161,6 +230,25 @@ func handleEvent(client *Client, msg Message) {
 	}
 }
 
+func canClientMutate(client *Client, roomID string) bool {
+	if !client.Authorized || roomID == "" || client.RoomID != roomID {
+		return false
+	}
+	mutex.Lock()
+	board := boards[roomID]
+	readOnly := board != nil && board.ReadOnly
+	mutex.Unlock()
+
+	if readOnly && !client.IsHost {
+		_ = client.SendJSON(Message{
+			Type:    "room-locked",
+			BoardID: roomID,
+		})
+		return false
+	}
+	return true
+}
+
 func extractDeleteIDs(raw json.RawMessage) []string {
 	var p deletePayload
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -175,13 +263,168 @@ func extractDeleteIDs(raw json.RawMessage) []string {
 	return nil
 }
 
-func getOrCreateBoardLocked(roomID string) *BoardState {
-	board, exists := boards[roomID]
-	if !exists {
-		board = newBoardState()
-		boards[roomID] = board
+func loadOrCreateBoard(roomID string) (*BoardState, bool, error) {
+	mutex.Lock()
+	if b, ok := boards[roomID]; ok {
+		mutex.Unlock()
+		return b, false, nil
 	}
-	return board
+	mutex.Unlock()
+
+	var doc *database.BoardDoc
+	if store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		loaded, err := store.LoadBoard(ctx, roomID)
+		cancel()
+		if err != nil {
+			return nil, false, err
+		}
+		doc = loaded
+	}
+
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	// Re-check after DB call in case another goroutine loaded it concurrently
+	if b, ok := boards[roomID]; ok {
+		return b, false, nil
+	}
+
+	if doc != nil {
+		b := newBoardState(doc.HostToken)
+		b.ReadOnly = doc.ReadOnly
+		b.PasscodeHash = doc.PasscodeHash
+		for _, rawStr := range doc.Elements {
+			raw := json.RawMessage(rawStr)
+			var idHolder elementIDPayload
+			if err := json.Unmarshal(raw, &idHolder); err == nil && idHolder.ID != "" {
+				b.Elements[idHolder.ID] = raw
+				b.Order = append(b.Order, idHolder.ID)
+			}
+		}
+		boards[roomID] = b
+		return b, false, nil
+	}
+
+	b := newBoardState(generateToken())
+	boards[roomID] = b
+	return b, true, nil
+}
+
+func markBoardDirtyLocked(roomID string, board *BoardState) {
+	now := time.Now()
+	if !board.Dirty {
+		board.Dirty = true
+		board.FirstDirtyAt = now
+	}
+
+	if board.IdleTimer != nil {
+		board.IdleTimer.Stop()
+	}
+
+	if now.Sub(board.FirstDirtyAt) >= maxFlushWait {
+		doc := snapshotBoardDocLocked(roomID, board)
+		board.Dirty = false
+		go persistBoardDoc(doc)
+		return
+	}
+
+	board.IdleTimer = time.AfterFunc(idleFlushDelay, func() {
+		flushBoard(roomID, false)
+	})
+}
+
+func snapshotBoardDocLocked(roomID string, board *BoardState) *database.BoardDoc {
+	elements := make([]string, 0, len(board.Order))
+	for _, id := range board.Order {
+		if raw, ok := board.Elements[id]; ok {
+			elements = append(elements, string(raw))
+		}
+	}
+	return &database.BoardDoc{
+		ID:           roomID,
+		Elements:     elements,
+		ReadOnly:     board.ReadOnly,
+		HostToken:    board.HostToken,
+		PasscodeHash: board.PasscodeHash,
+	}
+}
+
+func persistBoardDoc(doc *database.BoardDoc) bool {
+	if store == nil || doc == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := store.SaveBoard(ctx, doc); err != nil {
+		log.Println("Failed to persist board", doc.ID, ":", err)
+		return false
+	}
+	return true
+}
+
+func flushBoard(roomID string, evictIfEmpty bool) {
+	mutex.Lock()
+	board, ok := boards[roomID]
+	if !ok {
+		mutex.Unlock()
+		return
+	}
+
+	var doc *database.BoardDoc
+	if board.Dirty {
+		if board.IdleTimer != nil {
+			board.IdleTimer.Stop()
+			board.IdleTimer = nil
+		}
+		doc = snapshotBoardDocLocked(roomID, board)
+		board.Dirty = false
+	}
+	mutex.Unlock()
+
+	persisted := true
+	if doc != nil {
+		persisted = persistBoardDoc(doc)
+	}
+
+	// Only evict from memory if MongoDB is connected and persistence succeeded
+	if evictIfEmpty && store != nil && persisted {
+		mutex.Lock()
+		if b, exists := boards[roomID]; exists && !b.Dirty && len(rooms[roomID]) == 0 {
+			if b.IdleTimer != nil {
+				b.IdleTimer.Stop()
+			}
+			delete(boards, roomID)
+			delete(rooms, roomID)
+		}
+		mutex.Unlock()
+	} else if !persisted && doc != nil {
+		mutex.Lock()
+		if b, exists := boards[roomID]; exists {
+			b.Dirty = true
+		}
+		mutex.Unlock()
+	}
+}
+
+func flushAllBoards() {
+	mutex.Lock()
+	docs := make([]*database.BoardDoc, 0)
+	for roomID, board := range boards {
+		if board.IdleTimer != nil {
+			board.IdleTimer.Stop()
+			board.IdleTimer = nil
+		}
+		if board.Dirty {
+			docs = append(docs, snapshotBoardDocLocked(roomID, board))
+			board.Dirty = false
+		}
+	}
+	mutex.Unlock()
+
+	for _, doc := range docs {
+		persistBoardDoc(doc)
+	}
 }
 
 func upsertBoardElement(roomID string, raw json.RawMessage) {
@@ -196,11 +439,16 @@ func upsertBoardElement(roomID string, raw json.RawMessage) {
 	mutex.Lock()
 	defer mutex.Unlock()
 
-	board := getOrCreateBoardLocked(roomID)
-	if _, exists := board.Elements[idHolder.ID]; !exists {
+	board, exists := boards[roomID]
+	if !exists {
+		board = newBoardState(generateToken())
+		boards[roomID] = board
+	}
+	if _, ok := board.Elements[idHolder.ID]; !ok {
 		board.Order = append(board.Order, idHolder.ID)
 	}
 	board.Elements[idHolder.ID] = append(json.RawMessage(nil), raw...)
+	markBoardDirtyLocked(roomID, board)
 }
 
 func deleteBoardElements(roomID string, ids []string) {
@@ -221,8 +469,16 @@ func deleteBoardElements(roomID string, ids []string) {
 		return
 	}
 
+	changed := false
 	for id := range toDelete {
-		delete(board.Elements, id)
+		if _, ok := board.Elements[id]; ok {
+			delete(board.Elements, id)
+			changed = true
+		}
+	}
+
+	if !changed {
+		return
 	}
 
 	filtered := board.Order[:0]
@@ -232,6 +488,7 @@ func deleteBoardElements(roomID string, ids []string) {
 		}
 	}
 	board.Order = filtered
+	markBoardDirtyLocked(roomID, board)
 }
 
 func clearBoard(roomID string) {
@@ -242,27 +499,78 @@ func clearBoard(roomID string) {
 	mutex.Lock()
 	defer mutex.Unlock()
 
-	boards[roomID] = newBoardState()
+	board, exists := boards[roomID]
+	if !exists {
+		return
+	}
+	board.Elements = make(map[string]json.RawMessage)
+	board.Order = make([]string, 0)
+	markBoardDirtyLocked(roomID, board)
 }
 
-func joinRoom(client *Client, roomID string) {
+func joinRoom(client *Client, roomID string, raw json.RawMessage) {
 	if roomID == "" {
 		return
 	}
 
+	var jp joinPayload
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &jp)
+	}
+
+	board, isNewBoard, err := loadOrCreateBoard(roomID)
+	if err != nil {
+		log.Println("Failed to load board", roomID, ":", err)
+		return
+	}
+
 	mutex.Lock()
+	isHost := jp.HostToken != "" && jp.HostToken == board.HostToken
+	if isNewBoard || board.HostToken == "" {
+		if board.HostToken == "" {
+			board.HostToken = generateToken()
+		}
+		isHost = true
+		markBoardDirtyLocked(roomID, board)
+	}
+
+	// Verify passcode if room is passcode-protected and caller is not host
+	if board.PasscodeHash != "" && !isHost {
+		if jp.Passcode == "" || bcrypt.CompareHashAndPassword([]byte(board.PasscodeHash), []byte(jp.Passcode)) != nil {
+			mutex.Unlock()
+			errMsg := ""
+			if jp.Passcode != "" {
+				errMsg = "Incorrect passcode"
+			}
+			authPayload, _ := json.Marshal(map[string]string{"error": errMsg})
+			_ = client.SendJSON(Message{
+				Type:    "room-auth-required",
+				BoardID: roomID,
+				Data:    authPayload,
+			})
+			return
+		}
+	}
+
 	if rooms[roomID] == nil {
 		rooms[roomID] = make(map[*Client]bool)
 	}
 	rooms[roomID][client] = true
 	client.RoomID = roomID
+	client.Authorized = true
+	client.IsHost = isHost
 
-	board := getOrCreateBoardLocked(roomID)
 	snapshot := make([]json.RawMessage, 0, len(board.Order))
 	for _, id := range board.Order {
 		if el, ok := board.Elements[id]; ok {
 			snapshot = append(snapshot, el)
 		}
+	}
+	readOnly := board.ReadOnly
+	hasPasscode := board.PasscodeHash != ""
+	hostTokenToSend := ""
+	if isHost {
+		hostTokenToSend = board.HostToken
 	}
 	mutex.Unlock()
 
@@ -279,6 +587,74 @@ func joinRoom(client *Client, roomID string) {
 	}); err != nil {
 		log.Println("Failed to send board state:", err)
 	}
+
+	metaPayload, _ := json.Marshal(map[string]any{
+		"readOnly":    readOnly,
+		"hasPasscode": hasPasscode,
+		"isHost":      isHost,
+		"hostToken":   hostTokenToSend,
+	})
+	if err := client.SendJSON(Message{
+		Type:    "room-meta",
+		BoardID: roomID,
+		Data:    metaPayload,
+	}); err != nil {
+		log.Println("Failed to send room meta:", err)
+	}
+}
+
+func handleSetRoomLock(client *Client, roomID string, raw json.RawMessage) {
+	if !client.Authorized || roomID == "" || client.RoomID != roomID {
+		return
+	}
+
+	var p setRoomLockPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return
+	}
+
+	mutex.Lock()
+	board, exists := boards[roomID]
+	if !exists {
+		mutex.Unlock()
+		return
+	}
+
+	if !client.IsHost && (p.HostToken == "" || p.HostToken != board.HostToken) {
+		mutex.Unlock()
+		return
+	}
+	client.IsHost = true
+
+	if p.ReadOnly != nil {
+		board.ReadOnly = *p.ReadOnly
+	}
+	if p.ClearPasscode {
+		board.PasscodeHash = ""
+	} else if p.Passcode != "" {
+		hash, err := bcrypt.GenerateFromPassword([]byte(p.Passcode), bcrypt.DefaultCost)
+		if err != nil {
+			mutex.Unlock()
+			log.Println("Failed to hash passcode:", err)
+			return
+		}
+		board.PasscodeHash = string(hash)
+	}
+
+	markBoardDirtyLocked(roomID, board)
+	readOnly := board.ReadOnly
+	hasPasscode := board.PasscodeHash != ""
+	mutex.Unlock()
+
+	payload, _ := json.Marshal(map[string]bool{
+		"readOnly":    readOnly,
+		"hasPasscode": hasPasscode,
+	})
+	broadcastToAllInRoom(roomID, Message{
+		Type:    "room-lock-updated",
+		BoardID: roomID,
+		Data:    payload,
+	})
 }
 
 func broadcastToRoom(sender *Client, roomID string, msg Message) {
@@ -302,21 +678,94 @@ func broadcastToRoom(sender *Client, roomID string, msg Message) {
 	}
 }
 
+func broadcastToAllInRoom(roomID string, msg Message) {
+	if roomID == "" {
+		return
+	}
+
+	mutex.Lock()
+	roomClients := make([]*Client, 0, len(rooms[roomID]))
+	for client := range rooms[roomID] {
+		roomClients = append(roomClients, client)
+	}
+	mutex.Unlock()
+
+	for _, client := range roomClients {
+		if err := client.SendJSON(msg); err != nil {
+			log.Println("Failed to broadcast to client:", client.ID, err)
+		}
+	}
+}
+
 func removeClient(client *Client) {
+	var emptyRoomID string
+
 	mutex.Lock()
 	delete(clients, client)
 
 	if client.RoomID != "" && rooms[client.RoomID] != nil {
 		delete(rooms[client.RoomID], client)
+		if len(rooms[client.RoomID]) == 0 {
+			emptyRoomID = client.RoomID
+		}
 	}
 	mutex.Unlock()
+
+	if emptyRoomID != "" {
+		go flushBoard(emptyRoomID, true)
+	}
 
 	client.Conn.Close()
 }
 
 func main() {
-	http.HandleFunc("/ws", handleConnections)
+	_ = godotenv.Load(".env", "server-go/.env")
 
-	log.Println("Server running at http://localhost:5000")
-	log.Fatal(http.ListenAndServe(":5000", nil))
+	mongoURI := os.Getenv("MONGODB_URI")
+	mongoDB := os.Getenv("MONGODB_DB")
+	if mongoURI != "" {
+		s, err := database.Connect(mongoURI, mongoDB)
+		if err != nil {
+			log.Println("Warning: MongoDB connection failed, running in memory-only mode:", err)
+		} else {
+			store = s
+			log.Println("Connected to MongoDB")
+		}
+	} else {
+		log.Println("Warning: MONGODB_URI not set, running in memory-only mode")
+	}
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "5000"
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", handleConnections)
+
+	srv := &http.Server{
+		Addr:    ":" + port,
+		Handler: mux,
+	}
+
+	go func() {
+		log.Println("Server running at http://localhost:" + port)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	log.Println("Shutting down server and flushing dirty boards...")
+	flushAllBoards()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	if store != nil {
+		_ = store.Close(ctx)
+	}
 }

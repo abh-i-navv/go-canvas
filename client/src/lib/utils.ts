@@ -594,9 +594,13 @@ export const getPathData = (pts: Point[],options: any) => {
   if(!pts){
     return
   }
-  const thickness=  options.lineWidth >5 ? options.lineWidth : 5
+  const thickness = options?.lineWidth ? Math.max(2, options.lineWidth) : 5
   
-  const outlinePoints = getStroke(pts,{size: thickness})
+  const outlinePoints = getStroke(pts, {
+    size: thickness,
+    thinning: 0,
+    simulatePressure: false,
+  })
   const pathData = getSvgPathFromStroke(outlinePoints)
 
   return pathData
@@ -605,7 +609,7 @@ export const getPathData = (pts: Point[],options: any) => {
 export const serializeMap = (map: Map<string, DrawingElement>): string => {
   const obj: Record<string, DrawingElement> = {};
   map.forEach((value, key) => {
-    if(value.type !== "image"){
+    if (value.type !== "image" || typeof value.image === "string") {
       obj[key] = value;
     }
   });
