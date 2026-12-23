@@ -60,7 +60,12 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
     if (
       isDoubleTap &&
-      (tool === "brush" || tool === "line" || tool === "rectangle" || tool === "ellipse" || tool === "text")
+      (tool === "brush" ||
+        tool === "eraser" ||
+        tool === "line" ||
+        tool === "rectangle" ||
+        tool === "ellipse" ||
+        tool === "text")
     ) {
       const rect = e.currentTarget.getBoundingClientRect();
       setStrokePopover((prev) =>
@@ -111,7 +116,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
   const toolBtnClass = (active: boolean) =>
     cn(
-      "p-2 rounded-xl transition-all duration-150 cursor-pointer flex items-center justify-center",
+      "p-2.5 rounded-xl transition-all duration-150 cursor-pointer flex items-center justify-center",
       active
         ? "bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/80 shadow-xs"
         : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
@@ -121,15 +126,16 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
     <>
       <Sidebar canvasState={canvasState} setCanvasState={setCanvasState} Clear={Clear} socket={socket} boardId={boardId} />
 
-      {/* Centered floating main toolbar */}
-      <div className="hidden lg:flex fixed top-3 left-1/2 -translate-x-1/2 z-20 items-center gap-1 px-2 py-1.5 select-none bg-white/90 backdrop-blur-md border border-zinc-200/80 rounded-2xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
+      {/* Centered floating main toolbar (flex-centered to avoid subpixel transform blur) */}
+      <div className="hidden lg:flex fixed top-3 inset-x-0 z-20 justify-center pointer-events-none">
+        <div className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-2 select-none bg-white/95 border border-zinc-200/90 rounded-2xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
         <button
           type="button"
           title="Select & Move"
           className={toolBtnClass(isActive("none", LayerType.None))}
           onPointerDown={(e) => selectTool(e, "none", { mode: CanvasMode.None, layerType: LayerType.None })}
         >
-          <MousePointer2 className="w-4 h-4" />
+          <MousePointer2 className="w-5 h-5" />
         </button>
 
         <button
@@ -138,10 +144,10 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           className={toolBtnClass(isActive("pan", LayerType.Pan))}
           onPointerDown={(e) => selectTool(e, "pan", { mode: CanvasMode.None, layerType: LayerType.Pan })}
         >
-          <Hand className="w-4 h-4" />
+          <Hand className="w-5 h-5" />
         </button>
 
-        <div className="w-px h-5 bg-zinc-200 mx-1" />
+        <div className="w-px h-6 bg-zinc-200 mx-1" />
 
         <button
           type="button"
@@ -149,19 +155,19 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           className={toolBtnClass(isActive("brush", LayerType.Brush))}
           onPointerDown={(e) => selectTool(e, "brush", { mode: CanvasMode.None, layerType: LayerType.Brush })}
         >
-          <Brush className="w-4 h-4" />
+          <Brush className="w-5 h-5" />
         </button>
 
         <button
           type="button"
-          title="Eraser"
+          title="Eraser (Double-click for Element / Partial mode)"
           className={toolBtnClass(isActive("eraser", LayerType.Eraser))}
           onPointerDown={(e) => selectTool(e, "eraser", { mode: CanvasMode.None, layerType: LayerType.Eraser })}
         >
-          <Eraser className="w-4 h-4" />
+          <Eraser className="w-5 h-5" />
         </button>
 
-        <div className="w-px h-5 bg-zinc-200 mx-1" />
+        <div className="w-px h-6 bg-zinc-200 mx-1" />
 
         <button
           type="button"
@@ -169,7 +175,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           className={toolBtnClass(isActive("line", LayerType.Line))}
           onPointerDown={(e) => selectTool(e, "line", { mode: CanvasMode.None, layerType: LayerType.Line })}
         >
-          <Minus className="w-4 h-4" />
+          <Minus className="w-5 h-5" />
         </button>
 
         <button
@@ -178,7 +184,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           className={toolBtnClass(isActive("rectangle", LayerType.Rectangle))}
           onPointerDown={(e) => selectTool(e, "rectangle", { mode: CanvasMode.None, layerType: LayerType.Rectangle })}
         >
-          <Square className="w-4 h-4" />
+          <Square className="w-5 h-5" />
         </button>
 
         <button
@@ -187,7 +193,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           className={toolBtnClass(isActive("ellipse", LayerType.Ellipse))}
           onPointerDown={(e) => selectTool(e, "ellipse", { mode: CanvasMode.None, layerType: LayerType.Ellipse })}
         >
-          <Circle className="w-4 h-4" />
+          <Circle className="w-5 h-5" />
         </button>
 
         <button
@@ -196,10 +202,10 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           className={toolBtnClass(isActive("text", LayerType.Text))}
           onPointerDown={(e) => selectTool(e, "text", { mode: CanvasMode.None, layerType: LayerType.Text })}
         >
-          <Type className="w-4 h-4" />
+          <Type className="w-5 h-5" />
         </button>
 
-        <div className="w-px h-5 bg-zinc-200 mx-1" />
+        <div className="w-px h-6 bg-zinc-200 mx-1" />
 
         <button
           type="button"
@@ -208,14 +214,15 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
             e.preventDefault();
             Clear();
           }}
-          className="p-2 rounded-xl text-zinc-500 hover:bg-red-50 hover:text-red-600 transition-all duration-150 cursor-pointer flex items-center justify-center"
+          className="p-2.5 rounded-xl text-zinc-500 hover:bg-red-50 hover:text-red-600 transition-all duration-150 cursor-pointer flex items-center justify-center"
         >
-          <Trash2 className="w-4 h-4" />
+          <Trash2 className="w-5 h-5" />
         </button>
+        </div>
       </div>
 
       {/* Top-right undo/redo pill */}
-      <div className="fixed top-3 right-3 z-20 flex items-center gap-0.5 p-1 bg-white/90 backdrop-blur-md border border-zinc-200/80 rounded-xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
+      <div className="fixed top-3 right-3 z-20 flex items-center gap-1 p-1.5 bg-white/95 border border-zinc-200/90 rounded-xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
         <button
           type="button"
           title="Undo (Ctrl+Z)"
@@ -225,13 +232,13 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
             Undo();
           }}
           className={cn(
-            "p-2 rounded-lg transition-colors",
+            "p-2 lg:p-2.5 rounded-lg transition-colors",
             canUndo
               ? "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
               : "text-zinc-300 cursor-not-allowed"
           )}
         >
-          <Undo2 className="w-4 h-4" />
+          <Undo2 className="w-4 h-4 lg:w-5 lg:h-5" />
         </button>
         <button
           type="button"
@@ -242,13 +249,13 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
             Redo();
           }}
           className={cn(
-            "p-2 rounded-lg transition-colors",
+            "p-2 lg:p-2.5 rounded-lg transition-colors",
             canRedo
               ? "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
               : "text-zinc-300 cursor-not-allowed"
           )}
         >
-          <Redo2 className="w-4 h-4" />
+          <Redo2 className="w-4 h-4 lg:w-5 lg:h-5" />
         </button>
       </div>
 

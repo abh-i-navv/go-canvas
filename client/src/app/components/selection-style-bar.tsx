@@ -136,10 +136,11 @@ export const SelectionStyleBar = ({
   const showColor = liveElement.type !== "image";
 
   return (
-    <div
-      onPointerDown={(e) => e.stopPropagation()}
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-2 max-w-[calc(100vw-1.5rem)] overflow-x-auto no-scrollbar bg-white/95 backdrop-blur-md border border-zinc-200/80 rounded-2xl shadow-[0_6px_24px_-4px_rgba(0,0,0,0.1)]"
-    >
+    <div className="fixed bottom-4 inset-x-0 z-20 flex justify-center pointer-events-none px-3">
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="pointer-events-auto flex items-center gap-2 px-3 py-2 max-w-full overflow-x-auto no-scrollbar bg-white/95 backdrop-blur-md border border-zinc-200/80 rounded-2xl shadow-[0_6px_24px_-4px_rgba(0,0,0,0.1)]"
+      >
       {showColor && (
         <div className="flex items-center gap-1.5">
           {COLOR_PRESETS.map((swatch) => {
@@ -301,6 +302,7 @@ export const SelectionStyleBar = ({
       >
         <Trash2 className="w-4 h-4" />
       </button>
+      </div>
     </div>
   );
 };

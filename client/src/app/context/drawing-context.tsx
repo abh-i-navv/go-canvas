@@ -27,11 +27,19 @@ export interface DrawingElement {
   };
 }
 
+export type EraserMode = "element" | "partial";
+
 export type HistoryAction =
   | { type: "add"; elements: DrawingElement[] }
   | { type: "delete"; elements: DrawingElement[] }
   | { type: "clear"; elements: DrawingElement[] }
-  | { type: "update"; before: DrawingElement; after: DrawingElement };
+  | { type: "update"; before: DrawingElement; after: DrawingElement }
+  | {
+      type: "batch";
+      removed: DrawingElement[];
+      added: DrawingElement[];
+      updated: { before: DrawingElement; after: DrawingElement }[];
+    };
 
 export interface DrawingContextType {
   elements: Map<string, DrawingElement>;
@@ -54,6 +62,10 @@ export interface DrawingContextType {
   setStrokeWidth: (width: number) => void;
   backgroundColor: string;
   setBackgroundColor: (color: string) => void;
+  showGrid: boolean;
+  setShowGrid: (show: boolean) => void;
+  eraserMode: EraserMode;
+  setEraserMode: (mode: EraserMode) => void;
   recordAction: (action: HistoryAction) => void;
   undo: (socket?: RealtimeClient, boardId?: string) => void;
   redo: (socket?: RealtimeClient, boardId?: string) => void;
@@ -79,6 +91,8 @@ const DrawingProvider = ({
   const [color, setColor] = useState("#000000");
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [backgroundColor, setBackgroundColor] = useState("#ffffff");
+  const [showGrid, setShowGrid] = useState(true);
+  const [eraserMode, setEraserMode] = useState<EraserMode>("element");
   const [undoStack, setUndoStack] = useState<HistoryAction[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryAction[]>([]);
 
@@ -170,6 +184,32 @@ const DrawingProvider = ({
         if (socket && boardId) {
           socket.emit("update-board", { boardId, data: action.before });
         }
+      } else if (action.type === "batch") {
+        const addedIds = action.added.map((el) => el.id);
+        setElements((prev) => {
+          const next = new Map(prev);
+          for (const id of addedIds) {
+            next.delete(id);
+          }
+          for (const el of action.removed) {
+            next.set(el.id, el);
+          }
+          for (const item of action.updated) {
+            next.set(item.before.id, item.before);
+          }
+          return next;
+        });
+        if (socket && boardId) {
+          if (addedIds.length > 0) {
+            socket.emit("delete-elements", { boardId, data: { ids: addedIds } });
+          }
+          for (const el of action.removed) {
+            socket.emit("draw", { boardId, data: el });
+          }
+          for (const item of action.updated) {
+            socket.emit("update-board", { boardId, data: item.before });
+          }
+        }
       }
     },
     [undoStack, removeElements, updateElement]
@@ -214,6 +254,32 @@ const DrawingProvider = ({
         if (socket && boardId) {
           socket.emit("update-board", { boardId, data: action.after });
         }
+      } else if (action.type === "batch") {
+        const removedIds = action.removed.map((el) => el.id);
+        setElements((prev) => {
+          const next = new Map(prev);
+          for (const id of removedIds) {
+            next.delete(id);
+          }
+          for (const el of action.added) {
+            next.set(el.id, el);
+          }
+          for (const item of action.updated) {
+            next.set(item.after.id, item.after);
+          }
+          return next;
+        });
+        if (socket && boardId) {
+          if (removedIds.length > 0) {
+            socket.emit("delete-elements", { boardId, data: { ids: removedIds } });
+          }
+          for (const el of action.added) {
+            socket.emit("draw", { boardId, data: el });
+          }
+          for (const item of action.updated) {
+            socket.emit("update-board", { boardId, data: item.after });
+          }
+        }
       }
     },
     [redoStack, removeElements, updateElement]
@@ -250,6 +316,10 @@ const DrawingProvider = ({
         setStrokeWidth,
         backgroundColor,
         setBackgroundColor,
+        showGrid,
+        setShowGrid,
+        eraserMode,
+        setEraserMode,
         recordAction,
         undo,
         redo,

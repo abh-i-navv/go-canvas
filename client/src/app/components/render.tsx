@@ -9,7 +9,8 @@ export const RenderCanvas = (
   elements: Map<string, DrawingElement>,
   camera: Point,
   selectedEle?: DrawingElement[] | DrawingElement,
-  dimmedIds?: Set<string>
+  dimmedIds?: Set<string>,
+  zoom = 1
 ) => {
   const ctx = canvas.getContext("2d");
   const generator = new Shape(ctx, options);
@@ -22,6 +23,7 @@ export const RenderCanvas = (
 
   ctx.save();
   ctx.translate(camera.x, camera.y);
+  ctx.scale(zoom, zoom);
   generator.draw(elements, dimmedIds);
 
   if (selectedEle) {

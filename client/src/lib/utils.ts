@@ -13,10 +13,10 @@ interface Camera {
   y:number;
 }
 
-export function pointerEventToCanvasPoint(e: React.PointerEvent, camera: Camera){
+export function pointerEventToCanvasPoint(e: React.PointerEvent, camera: Camera, zoom = 1){
   return{
-    x: Math.round(e.clientX) - camera.x,
-    y: Math.round(e.clientY) - camera.y
+    x: Math.round((e.clientX - camera.x) / zoom),
+    y: Math.round((e.clientY - camera.y) / zoom)
   }
 }
 
@@ -340,6 +340,219 @@ export const resizeElement = (
       offsetY: 0,
     },
   };
+};
+
+export interface PartialEraseResult {
+  action: "keep" | "update" | "split" | "delete";
+  updated?: DrawingElement;
+  added?: DrawingElement[];
+}
+
+const generateElementId = () =>
+  String.fromCharCode(65 + Math.floor(Math.random() * 26)) +
+  Date.now() +
+  Math.floor(Math.random() * 1000);
+
+const computeBrushBounds = (pts: Point[]) => {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(1, maxX - minX),
+    h: Math.max(1, maxY - minY),
+  };
+};
+
+export const partiallyEraseElement = (
+  el: DrawingElement,
+  from: Point,
+  to: Point,
+  radius: number
+): PartialEraseResult => {
+  if (!el || el.type === "eraser") {
+    return { action: "keep" };
+  }
+
+  const offsetX = el.dimensions.offsetX || 0;
+  const offsetY = el.dimensions.offsetY || 0;
+
+  if (el.type === "brush" && el.points && el.points.length > 0) {
+    // Subdivide long segments slightly so fast brush strokes split accurately
+    const densePts: Point[] = [];
+    for (let i = 0; i < el.points.length; i++) {
+      const curr = { x: el.points[i].x + offsetX, y: el.points[i].y + offsetY };
+      if (i > 0) {
+        const prev = densePts[densePts.length - 1];
+        const segLen = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+        if (segLen > 8) {
+          const steps = Math.ceil(segLen / 6);
+          for (let s = 1; s < steps; s++) {
+            const t = s / steps;
+            densePts.push({
+              x: prev.x + (curr.x - prev.x) * t,
+              y: prev.y + (curr.y - prev.y) * t,
+            });
+          }
+        }
+      }
+      densePts.push(curr);
+    }
+
+    const segments: Point[][] = [];
+    let currentSeg: Point[] = [];
+    let hitAny = false;
+
+    for (const pt of densePts) {
+      if (distanceToSegment(pt, from, to) <= radius) {
+        hitAny = true;
+        if (currentSeg.length >= 2) {
+          segments.push(currentSeg);
+        }
+        currentSeg = [];
+      } else {
+        currentSeg.push(pt);
+      }
+    }
+    if (currentSeg.length >= 2 || (el.points.length === 1 && currentSeg.length === 1)) {
+      segments.push(currentSeg);
+    }
+
+    if (!hitAny) {
+      return { action: "keep" };
+    }
+    if (segments.length === 0) {
+      return { action: "delete" };
+    }
+
+    const firstBounds = computeBrushBounds(segments[0]);
+    const updated: DrawingElement = {
+      ...el,
+      points: segments[0],
+      dimensions: {
+        ...el.dimensions,
+        ...firstBounds,
+        offsetX: 0,
+        offsetY: 0,
+      },
+    };
+
+    if (segments.length === 1) {
+      return { action: "update", updated };
+    }
+
+    const added: DrawingElement[] = segments.slice(1).map((seg) => ({
+      ...el,
+      id: generateElementId(),
+      points: seg,
+      dimensions: {
+        ...el.dimensions,
+        ...computeBrushBounds(seg),
+        offsetX: 0,
+        offsetY: 0,
+      },
+    }));
+
+    return { action: "split", updated, added };
+  }
+
+  if (
+    el.type === "line" &&
+    el.x1 !== undefined &&
+    el.y1 !== undefined &&
+    el.x2 !== undefined &&
+    el.y2 !== undefined
+  ) {
+    const ax = el.x1 + offsetX;
+    const ay = el.y1 + offsetY;
+    const bx = el.x2 + offsetX;
+    const by = el.y2 + offsetY;
+    const totalLen = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(2, Math.ceil(totalLen / 4));
+
+    const spans: { startT: number; endT: number }[] = [];
+    let spanStart: number | null = null;
+    let hitAny = false;
+
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const sample = { x: ax + (bx - ax) * t, y: ay + (by - ay) * t };
+      if (distanceToSegment(sample, from, to) <= radius) {
+        hitAny = true;
+        if (spanStart !== null) {
+          const prevT = (i - 1) / steps;
+          if ((prevT - spanStart) * totalLen >= 4) {
+            spans.push({ startT: spanStart, endT: prevT });
+          }
+          spanStart = null;
+        }
+      } else if (spanStart === null) {
+        spanStart = t;
+      }
+    }
+    if (spanStart !== null && (1 - spanStart) * totalLen >= 4) {
+      spans.push({ startT: spanStart, endT: 1 });
+    }
+
+    if (!hitAny) {
+      return { action: "keep" };
+    }
+    if (spans.length === 0) {
+      return { action: "delete" };
+    }
+
+    const makeLine = (id: string, s: { startT: number; endT: number }): DrawingElement => {
+      const nx1 = Math.round(ax + (bx - ax) * s.startT);
+      const ny1 = Math.round(ay + (by - ay) * s.startT);
+      const nx2 = Math.round(ax + (bx - ax) * s.endT);
+      const ny2 = Math.round(ay + (by - ay) * s.endT);
+      return {
+        ...el,
+        id,
+        x1: nx1,
+        y1: ny1,
+        x2: nx2,
+        y2: ny2,
+        dimensions: {
+          ...el.dimensions,
+          x: Math.min(nx1, nx2),
+          y: Math.min(ny1, ny2),
+          w: Math.abs(nx2 - nx1),
+          h: Math.abs(ny2 - ny1),
+          offsetX: 0,
+          offsetY: 0,
+        },
+      };
+    };
+
+    const updated = makeLine(el.id, spans[0]);
+    if (spans.length === 1) {
+      return { action: "update", updated };
+    }
+    const added = spans.slice(1).map((s) => makeLine(generateElementId(), s));
+    return { action: "split", updated, added };
+  }
+
+  // Other elements (rectangle, ellipse, text, image): delete if segment touches them
+  const dist = Math.hypot(to.x - from.x, to.y - from.y);
+  const steps = Math.max(1, Math.ceil(dist / 6));
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    const sample = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+    if (isPointInElement(sample, el, radius)) {
+      return { action: "delete" };
+    }
+  }
+
+  return { action: "keep" };
 };
 
 const average = (a: number, b:number) => (a + b) / 2

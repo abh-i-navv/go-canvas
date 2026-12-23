@@ -35,7 +35,12 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
 
     if (
       isDoubleTap &&
-      (tool === "brush" || tool === "line" || tool === "rectangle" || tool === "ellipse" || tool === "text")
+      (tool === "brush" ||
+        tool === "eraser" ||
+        tool === "line" ||
+        tool === "rectangle" ||
+        tool === "ellipse" ||
+        tool === "text")
     ) {
       const rect = e.currentTarget.getBoundingClientRect();
       setStrokePopover((prev) =>
@@ -65,7 +70,8 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
 
   return (
     <>
-    <div className="flex lg:hidden fixed left-2.5 top-1/2 -translate-y-1/2 z-20 flex-col items-center gap-1 p-1.5 select-none max-h-[calc(100dvh-7rem)] overflow-y-auto no-scrollbar bg-white/90 backdrop-blur-md border border-zinc-200/80 rounded-2xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
+    <div className="flex lg:hidden fixed left-2.5 inset-y-0 z-20 items-center pointer-events-none">
+      <div className="pointer-events-auto flex flex-col items-center gap-1 p-1.5 select-none max-h-[calc(100dvh-7rem)] overflow-y-auto no-scrollbar bg-white/95 border border-zinc-200/90 rounded-2xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)]">
       <button
         type="button"
         title="Select & Move"
@@ -95,7 +101,7 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
 
       <button
         type="button"
-        title="Eraser"
+        title="Eraser (Double-click for Element / Partial mode)"
         className={btnClass(isActive("eraser", LayerType.Eraser))}
         onPointerDown={(e) => selectTool(e, "eraser", { mode: CanvasMode.None, layerType: LayerType.Eraser })}
       >
@@ -153,6 +159,7 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
       >
         <Trash2 className="w-4 h-4" />
       </button>
+      </div>
     </div>
 
     {strokePopover && (

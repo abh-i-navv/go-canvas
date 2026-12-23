@@ -10,7 +10,7 @@ import { SliderRange, SliderThumb, SliderTrack } from "@radix-ui/react-slider"
 import { ColorPicker } from "./color-picker"
 
 export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
-  const { strokeWidth, setStrokeWidth, color } = useDrawingContext()
+  const { strokeWidth, setStrokeWidth, color, showGrid, setShowGrid } = useDrawingContext()
 
   const handleSliderChange = (value: number[]) => {
     setStrokeWidth(value[0])
@@ -22,11 +22,11 @@ export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
         <button
           type="button"
           title="Canvas & stroke settings"
-          className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-white/90 backdrop-blur-md border border-zinc-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] text-zinc-600 hover:text-zinc-900 hover:bg-white transition-all duration-150 outline-none"
+          className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-white/95 border border-zinc-200/90 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] text-zinc-600 hover:text-zinc-900 hover:bg-white transition-all duration-150 outline-none"
         >
-          <Icon className="w-4 h-4" />
+          <Icon className="w-4 h-4 lg:w-5 lg:h-5" />
           <span
-            className="w-3 h-3 rounded-full border border-zinc-300"
+            className="w-3 h-3 lg:w-3.5 lg:h-3.5 rounded-full border border-zinc-300"
             style={{ backgroundColor: color }}
           />
         </button>
@@ -71,6 +71,27 @@ export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
         <div className="space-y-2">
           <div className="text-xs font-medium text-zinc-500">Canvas background</div>
           <ColorPicker type="bg" />
+        </div>
+
+        <div className="h-px bg-zinc-100" />
+
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-zinc-500">Dot grid</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showGrid}
+            onClick={() => setShowGrid(!showGrid)}
+            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+              showGrid ? "bg-indigo-500" : "bg-zinc-200"
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                showGrid ? "translate-x-[18px]" : "translate-x-[3px]"
+              }`}
+            />
+          </button>
         </div>
       </DropdownMenuContent>
     </DropdownMenu>

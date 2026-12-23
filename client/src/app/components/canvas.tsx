@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ZoomIn, ZoomOut } from 'lucide-react';
 import { Shape } from "../../shape";
 import { DrawingElement, useDrawingContext } from '../context/drawing-context';
 import { CanvasMode, LayerType, Point } from '@/types/canvas';
@@ -10,6 +11,7 @@ import {
   elementFinder,
   findElementsAlongSegment,
   getElementBounds,
+  partiallyEraseElement,
   pointerEventToCanvasPoint,
   resizeElement,
   serializeMap,
@@ -36,22 +38,51 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     color,
     strokeWidth,
     backgroundColor,
+    showGrid,
+    eraserMode,
     recordAction,
     undo,
     redo,
   } = useDrawingContext();
   const [camera, setCamera] = useState<Point>({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState<number>(1);
   const [currEle, setCurrEle] = useState<DrawingElement>();
   const [eraserPreviewEle, setEraserPreviewEle] = useState<DrawingElement | null>(null);
   const [pendingEraseIds, setPendingEraseIds] = useState<Set<string>>(() => new Set());
   const [hoverCursor, setHoverCursor] = useState<string>('default');
   const pendingEraseRef = useRef<Set<string>>(new Set());
+  const partialBatchRef = useRef<{
+    beforeMap: Map<string, DrawingElement>;
+    addedIds: Set<string>;
+  }>({ beforeMap: new Map(), addedIds: new Set() });
   const elementsRef = useRef(elements);
   elementsRef.current = elements;
   const inputRef = useRef<HTMLInputElement>(null);
   const [currText, setCurrText] = useState<string>('');
 
   const selectedElement = Array.isArray(selection) ? selection[0] : selection;
+
+  const applyZoom = useCallback(
+    (nextZoomRaw: number, focalX?: number, focalY?: number) => {
+      const clampedZoom = Math.min(4, Math.max(0.2, Math.round(nextZoomRaw * 100) / 100));
+      const fx = focalX ?? (dimensions.width > 0 ? dimensions.width / 2 : 0);
+      const fy = focalY ?? (dimensions.height > 0 ? dimensions.height / 2 : 0);
+
+      setZoom((prevZoom) => {
+        if (prevZoom === clampedZoom) return prevZoom;
+        setCamera((prevCam) => {
+          const worldX = (fx - prevCam.x) / prevZoom;
+          const worldY = (fy - prevCam.y) / prevZoom;
+          return {
+            x: Math.round(fx - worldX * clampedZoom),
+            y: Math.round(fy - worldY * clampedZoom),
+          };
+        });
+        return clampedZoom;
+      });
+    },
+    [dimensions.width, dimensions.height]
+  );
 
   const activeLayerType = 'layerType' in canvasState ? canvasState.layerType : undefined;
 
@@ -92,11 +123,11 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         lineCap: 'round',
         lineJoin: 'round',
       };
-      RenderCanvas(canvas, options, elementsRef.current, camera, selection);
+      RenderCanvas(canvas, options, elementsRef.current, camera, selection, undefined, zoom);
     };
     window.addEventListener('canvas-image-loaded', handleImageLoaded);
     return () => window.removeEventListener('canvas-image-loaded', handleImageLoaded);
-  }, [camera, color, strokeWidth, selection]);
+  }, [camera, zoom, color, strokeWidth, selection]);
 
   // Dedicated realtime WebSocket event listeners
   useEffect(() => {
@@ -215,7 +246,8 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
       elements,
       camera,
       selection,
-      dimmedIds.size > 0 ? dimmedIds : undefined
+      dimmedIds.size > 0 ? dimmedIds : undefined,
+      zoom
     );
 
     const markEraseAtSegment = (from: Point, to: Point) => {
@@ -235,12 +267,72 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
       }
     };
 
+    const partialEraseAtSegment = (from: Point, to: Point) => {
+      const radius = Math.max(8, strokeWidth * 1.5);
+      const currentSnapshot = new Map(elementsRef.current);
+      let changed = false;
+      const toDelete: string[] = [];
+      const toUpdate: DrawingElement[] = [];
+      const toAdd: DrawingElement[] = [];
+
+      currentSnapshot.forEach((el) => {
+        const res = partiallyEraseElement(el, from, to, radius);
+        if (res.action === 'keep') {
+          return;
+        }
+        changed = true;
+        if (
+          !partialBatchRef.current.addedIds.has(el.id) &&
+          !partialBatchRef.current.beforeMap.has(el.id)
+        ) {
+          partialBatchRef.current.beforeMap.set(el.id, el);
+        }
+
+        if (res.action === 'delete') {
+          toDelete.push(el.id);
+          currentSnapshot.delete(el.id);
+        } else if (res.action === 'update' && res.updated) {
+          toUpdate.push(res.updated);
+          currentSnapshot.set(res.updated.id, res.updated);
+        } else if (res.action === 'split' && res.updated) {
+          toUpdate.push(res.updated);
+          currentSnapshot.set(res.updated.id, res.updated);
+          if (res.added) {
+            for (const extra of res.added) {
+              partialBatchRef.current.addedIds.add(extra.id);
+              toAdd.push(extra);
+              currentSnapshot.set(extra.id, extra);
+            }
+          }
+        }
+      });
+
+      if (!changed) {
+        return;
+      }
+
+      elementsRef.current = currentSnapshot;
+      setElements(currentSnapshot);
+
+      if (socket && boardId) {
+        if (toDelete.length > 0) {
+          socket.emit('delete-elements', { boardId, data: { ids: toDelete } });
+        }
+        for (const u of toUpdate) {
+          socket.emit('update-board', { boardId, data: u });
+        }
+        for (const a of toAdd) {
+          socket.emit('draw', { boardId, data: a });
+        }
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       e.preventDefault();
       if (!e || !ctx) {
         return;
       }
-      const point = pointerEventToCanvasPoint(e as unknown as React.PointerEvent, camera);
+      const point = pointerEventToCanvasPoint(e as unknown as React.PointerEvent, camera, zoom);
 
       if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Pan) {
         setCanvasState({
@@ -311,6 +403,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Line });
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const line: any = generator.line(point.x, point.y, point.x, point.y, options);
         ctx.restore();
         if (socket && boardId) {
@@ -326,6 +419,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Rectangle });
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const rect: any = generator.rectangle(point.x, point.y, 0, 0, options);
         ctx.restore();
         setCurrEle(rect);
@@ -341,6 +435,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Ellipse });
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const ellipse: any = generator.ellipse(point.x, point.y, 0, 0, options);
         ctx.restore();
         setCurrEle(ellipse);
@@ -354,6 +449,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Text, current: pt });
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const text: any = generator.textBox(point.x, point.y, 0, 0, currText, options);
         ctx.restore();
         setCurrEle(text);
@@ -370,6 +466,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Brush, current: points });
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const brush: any = generator.brush(point.x, point.y, 5, 5, points, options);
         ctx.restore();
         setCurrEle(brush);
@@ -380,10 +477,15 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
       } else if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Eraser) {
         setSelection(undefined);
         setCurrEle(undefined);
-        pendingEraseRef.current = new Set();
-        setPendingEraseIds(new Set());
         setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Eraser, current: point });
-        markEraseAtSegment(point, point);
+        if (eraserMode === 'partial') {
+          partialBatchRef.current = { beforeMap: new Map(), addedIds: new Set() };
+          partialEraseAtSegment(point, point);
+        } else {
+          pendingEraseRef.current = new Set();
+          setPendingEraseIds(new Set());
+          markEraseAtSegment(point, point);
+        }
       }
     };
 
@@ -396,29 +498,56 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
       }
 
       if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Eraser) {
-        const idsToDelete = Array.from(pendingEraseRef.current);
-        if (idsToDelete.length > 0) {
-          const deletedElements: DrawingElement[] = [];
-          for (const id of idsToDelete) {
-            const el = elements.get(id);
+        if (eraserMode === 'partial') {
+          const { beforeMap, addedIds } = partialBatchRef.current;
+          const removed: DrawingElement[] = [];
+          const updated: { before: DrawingElement; after: DrawingElement }[] = [];
+          const added: DrawingElement[] = [];
+
+          beforeMap.forEach((beforeEl, id) => {
+            const afterEl = elementsRef.current.get(id);
+            if (!afterEl) {
+              removed.push(beforeEl);
+            } else if (afterEl !== beforeEl) {
+              updated.push({ before: beforeEl, after: afterEl });
+            }
+          });
+          addedIds.forEach((id) => {
+            const el = elementsRef.current.get(id);
             if (el) {
-              deletedElements.push(el);
+              added.push(el);
+            }
+          });
+
+          if (removed.length > 0 || updated.length > 0 || added.length > 0) {
+            recordAction({ type: 'batch', removed, added, updated });
+          }
+          partialBatchRef.current = { beforeMap: new Map(), addedIds: new Set() };
+        } else {
+          const idsToDelete = Array.from(pendingEraseRef.current);
+          if (idsToDelete.length > 0) {
+            const deletedElements: DrawingElement[] = [];
+            for (const id of idsToDelete) {
+              const el = elements.get(id);
+              if (el) {
+                deletedElements.push(el);
+              }
+            }
+            if (deletedElements.length > 0) {
+              recordAction({ type: 'delete', elements: deletedElements });
+            }
+            removeElements(idsToDelete);
+            if (selectedElement && idsToDelete.includes(selectedElement.id)) {
+              setSelection(undefined);
+              setCurrEle(undefined);
+            }
+            if (socket && boardId) {
+              socket.emit('delete-elements', { boardId, data: { ids: idsToDelete } });
             }
           }
-          if (deletedElements.length > 0) {
-            recordAction({ type: 'delete', elements: deletedElements });
-          }
-          removeElements(idsToDelete);
-          if (selectedElement && idsToDelete.includes(selectedElement.id)) {
-            setSelection(undefined);
-            setCurrEle(undefined);
-          }
-          if (socket && boardId) {
-            socket.emit('delete-elements', { boardId, data: { ids: idsToDelete } });
-          }
+          pendingEraseRef.current = new Set();
+          setPendingEraseIds(new Set());
         }
-        pendingEraseRef.current = new Set();
-        setPendingEraseIds(new Set());
         setEraserPreviewEle(null);
         setCurrEle(undefined);
         setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Eraser });
@@ -474,7 +603,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         return;
       }
 
-      const point = pointerEventToCanvasPoint(e as unknown as React.PointerEvent, camera);
+      const point = pointerEventToCanvasPoint(e as unknown as React.PointerEvent, camera, zoom);
 
       // Panning drag
       if (canvasState.mode === CanvasMode.Panning) {
@@ -488,7 +617,11 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
       // Eraser drag
       if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Eraser) {
         const prevPt = (canvasState.current as Point) || point;
-        markEraseAtSegment(prevPt, point);
+        if (eraserMode === 'partial') {
+          partialEraseAtSegment(prevPt, point);
+        } else {
+          markEraseAtSegment(prevPt, point);
+        }
         canvasState.current = point;
         return;
       }
@@ -496,8 +629,12 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
       // Hover cursor & eraser preview feedback
       if (canvasState.mode === CanvasMode.None) {
         if (canvasState.layerType === LayerType.Eraser) {
-          const hit = elementFinder(point, elements);
-          setEraserPreviewEle((prev) => (prev?.id === hit?.id ? prev : hit));
+          if (eraserMode === 'element') {
+            const hit = elementFinder(point, elements);
+            setEraserPreviewEle((prev) => (prev?.id === hit?.id ? prev : hit));
+          } else {
+            setEraserPreviewEle(null);
+          }
           return;
         }
 
@@ -583,6 +720,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
 
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const newLine: any = generator.line(
           ox,
           oy,
@@ -620,6 +758,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
 
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const newRect: any = generator.rectangle(
           x,
           y,
@@ -657,6 +796,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
 
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const newEllipse: any = generator.ellipse(
           x,
           y,
@@ -695,6 +835,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
 
         ctx.save();
         ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
         const newSvg = generator.brush(
           minX,
           minY,
@@ -781,6 +922,24 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        applyZoom(zoom + 0.15);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+        e.preventDefault();
+        applyZoom(zoom - 0.15);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+        e.preventDefault();
+        applyZoom(1);
+        return;
+      }
+
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElement) {
         e.preventDefault();
         const liveTarget = elements.get(selectedElement.id) ?? selectedElement;
@@ -823,8 +982,8 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
                     w = Math.round(w * ratio);
                     h = Math.round(h * ratio);
                   }
-                  const posX = Math.round((dimensions.width / 2 - w / 2) - camera.x);
-                  const posY = Math.round((dimensions.height / 2 - h / 2) - camera.y);
+                  const posX = Math.round((dimensions.width / 2 - camera.x) / zoom - w / 2);
+                  const posY = Math.round((dimensions.height / 2 - camera.y) / zoom - h / 2);
                   const newImg = generator.img(posX, posY, w, h, dataUrl);
                   if (newImg) {
                     addElement(newImg);
@@ -861,6 +1020,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     dimensions,
     canvasState,
     camera,
+    zoom,
     currText,
     currEle,
     eraserPreviewEle,
@@ -870,6 +1030,7 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     selection,
     selectedElement,
     backgroundColor,
+    eraserMode,
     socket,
     boardId,
     addElement,
@@ -881,14 +1042,23 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
     recordAction,
     undo,
     redo,
+    applyZoom,
   ]);
 
-  const onWheel = useCallback((e: React.WheelEvent) => {
-    setCamera((camera) => ({
-      x: camera.x - e.deltaX,
-      y: camera.y - e.deltaY,
-    }));
-  }, []);
+  const onWheel = useCallback(
+    (e: React.WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        const factor = e.deltaY < 0 ? 1.1 : 0.9;
+        applyZoom(zoom * factor, e.clientX, e.clientY);
+        return;
+      }
+      setCamera((camera) => ({
+        x: camera.x - e.deltaX,
+        y: camera.y - e.deltaY,
+      }));
+    },
+    [zoom, applyZoom]
+  );
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -949,12 +1119,16 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
 
   return (
     <div
-      className="relative w-[100dvw] h-[100dvh] overflow-hidden"
+      className="relative w-[100dvw] h-[100dvh] overflow-hidden select-none touch-none"
       style={{
         backgroundColor,
-        backgroundImage: 'radial-gradient(rgba(24, 24, 27, 0.08) 1px, transparent 1px)',
-        backgroundSize: '20px 20px',
+        backgroundImage: showGrid
+          ? 'radial-gradient(rgba(24, 24, 27, 0.08) 1px, transparent 1px)'
+          : 'none',
+        backgroundSize: `${20 * zoom}px ${20 * zoom}px`,
         backgroundPosition: `${camera.x}px ${camera.y}px`,
+        WebkitUserSelect: 'none',
+        WebkitTouchCallout: 'none',
       }}
     >
       <ToolBar
@@ -978,14 +1152,15 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
             autoComplete="off"
             ref={inputRef}
             id="text-box"
-            className="bg-transparent w-auto fixed focus:outline-none font-serif leading-none"
+            className="bg-transparent w-auto fixed focus:outline-none font-serif leading-none select-text"
             style={{
               color: color,
-              fontSize: '40px',
-              height: '44px',
+              fontSize: `${40 * zoom}px`,
+              height: `${44 * zoom}px`,
               top: (canvasState.current as Point).y,
               left: (canvasState.current as Point).x,
-              width: currText.length > 16 ? `${currText.length * 24}px` : '394px',
+              width: currText.length > 16 ? `${currText.length * 24 * zoom}px` : `${394 * zoom}px`,
+              WebkitUserSelect: 'text',
             }}
             onChange={(e) => {
               setCurrText(e.target.value);
@@ -994,14 +1169,47 @@ export const Canvas = ({ socket, boardId }: { socket?: RealtimeClient; boardId?:
         )}
 
       <canvas
-        className="touch-none block"
-        style={{ cursor: getCanvasCursor() }}
+        className="touch-none select-none block"
+        style={{
+          cursor: getCanvasCursor(),
+          WebkitUserSelect: 'none',
+          WebkitTouchCallout: 'none',
+        }}
         height={dimensions.height}
         width={dimensions.width}
         ref={canvasRef}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerLeave={() => setEraserPreviewEle(null)}
         onWheel={onWheel}
       />
+
+      {/* Bottom-right zoom controls */}
+      <div className="fixed bottom-4 right-3 z-20 flex items-center gap-0.5 p-1 bg-white/95 border border-zinc-200/90 rounded-xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] select-none">
+        <button
+          type="button"
+          title="Zoom out (Ctrl+-)"
+          onClick={() => applyZoom(zoom - 0.15)}
+          className="p-1.5 lg:p-2 rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors cursor-pointer"
+        >
+          <ZoomOut className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          title="Reset zoom to 100% (Ctrl+0)"
+          onClick={() => applyZoom(1)}
+          className="px-2 py-1 rounded-lg text-xs font-medium tabular-nums text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer min-w-[3.25rem] text-center"
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          title="Zoom in (Ctrl++)"
+          onClick={() => applyZoom(zoom + 0.15)}
+          className="p-1.5 lg:p-2 rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors cursor-pointer"
+        >
+          <ZoomIn className="w-4 h-4" />
+        </button>
+      </div>
     </div>
   );
 };
