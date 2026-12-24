@@ -45,6 +45,74 @@ export const getElementBounds = (el: DrawingElement) => {
   };
 };
 
+export const getGroupBounds = (elements: DrawingElement[]) => {
+  if (!elements || elements.length === 0) {
+    return { x: 0, y: 0, w: 0, h: 0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const el of elements) {
+    const b = getElementBounds(el);
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+    if (b.x + b.w > maxX) maxX = b.x + b.w;
+    if (b.y + b.h > maxY) maxY = b.y + b.h;
+  }
+
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(0, maxX - minX),
+    h: Math.max(0, maxY - minY),
+  };
+};
+
+export const isPointInBounds = (
+  point: Point,
+  bounds: { x: number; y: number; w: number; h: number },
+  tolerance = 4
+): boolean => {
+  return (
+    point.x >= bounds.x - tolerance &&
+    point.x <= bounds.x + bounds.w + tolerance &&
+    point.y >= bounds.y - tolerance &&
+    point.y <= bounds.y + bounds.h + tolerance
+  );
+};
+
+export const findElementsInRect = (
+  a: Point,
+  b: Point,
+  elements: Map<string, DrawingElement>
+): DrawingElement[] => {
+  const rx = Math.min(a.x, b.x);
+  const ry = Math.min(a.y, b.y);
+  const rw = Math.abs(b.x - a.x);
+  const rh = Math.abs(b.y - a.y);
+
+  if (rw < 3 && rh < 3) {
+    return [];
+  }
+
+  const hits: DrawingElement[] = [];
+  elements.forEach((el) => {
+    if (!el || el.type === "eraser") return;
+    const eb = getElementBounds(el);
+    const intersects =
+      eb.x <= rx + rw &&
+      eb.x + eb.w >= rx &&
+      eb.y <= ry + rh &&
+      eb.y + eb.h >= ry;
+    if (intersects) {
+      hits.push(el);
+    }
+  });
+  return hits;
+};
+
 const distanceToSegment = (p: Point, a: Point, b: Point): number => {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -340,6 +408,131 @@ export const resizeElement = (
       offsetY: 0,
     },
   };
+};
+
+export const resizeGroupElements = (
+  originals: DrawingElement[],
+  origBounds: { x: number; y: number; w: number; h: number },
+  handle: ResizeHandle,
+  delta: Point,
+  preserveAspect = false
+): DrawingElement[] => {
+  const origX = origBounds.x;
+  const origY = origBounds.y;
+  const origW = Math.max(1, origBounds.w);
+  const origH = Math.max(1, origBounds.h);
+
+  let newX = origX;
+  let newY = origY;
+  let newW = origW;
+  let newH = origH;
+
+  if (handle.includes("e")) {
+    newW = Math.max(MIN_ELEMENT_SIZE, origW + delta.x);
+  }
+  if (handle.includes("s")) {
+    newH = Math.max(MIN_ELEMENT_SIZE, origH + delta.y);
+  }
+  if (handle.includes("w")) {
+    const maxShift = origW - MIN_ELEMENT_SIZE;
+    const shift = Math.min(delta.x, maxShift);
+    newX = origX + shift;
+    newW = origW - shift;
+  }
+  if (handle.includes("n")) {
+    const maxShift = origH - MIN_ELEMENT_SIZE;
+    const shift = Math.min(delta.y, maxShift);
+    newY = origY + shift;
+    newH = origH - shift;
+  }
+
+  if (
+    preserveAspect &&
+    (handle === "nw" || handle === "ne" || handle === "sw" || handle === "se")
+  ) {
+    const ratio = origW / origH;
+    if (newW / newH > ratio) {
+      newH = Math.max(MIN_ELEMENT_SIZE, newW / ratio);
+    } else {
+      newW = Math.max(MIN_ELEMENT_SIZE, newH * ratio);
+    }
+    if (handle.includes("w")) {
+      newX = origX + origW - newW;
+    }
+    if (handle.includes("n")) {
+      newY = origY + origH - newH;
+    }
+  }
+
+  const scaleX = newW / origW;
+  const scaleY = newH / origH;
+
+  return originals.map((el) => {
+    const ox = el.dimensions.offsetX || 0;
+    const oy = el.dimensions.offsetY || 0;
+
+    if (
+      el.type === "line" &&
+      el.x1 !== undefined &&
+      el.y1 !== undefined &&
+      el.x2 !== undefined &&
+      el.y2 !== undefined
+    ) {
+      const nx1 = newX + (el.x1 + ox - origX) * scaleX;
+      const ny1 = newY + (el.y1 + oy - origY) * scaleY;
+      const nx2 = newX + (el.x2 + ox - origX) * scaleX;
+      const ny2 = newY + (el.y2 + oy - origY) * scaleY;
+      return {
+        ...el,
+        x1: nx1,
+        y1: ny1,
+        x2: nx2,
+        y2: ny2,
+        dimensions: {
+          ...el.dimensions,
+          x: Math.min(nx1, nx2),
+          y: Math.min(ny1, ny2),
+          w: Math.abs(nx2 - nx1),
+          h: Math.abs(ny2 - ny1),
+          offsetX: 0,
+          offsetY: 0,
+        },
+      };
+    }
+
+    const ex = newX + (el.dimensions.x + ox - origX) * scaleX;
+    const ey = newY + (el.dimensions.y + oy - origY) * scaleY;
+    const ew = Math.max(4, el.dimensions.w * scaleX);
+    const eh = Math.max(4, el.dimensions.h * scaleY);
+
+    let nextPoints = el.points;
+    if (el.type === "brush" && el.points) {
+      nextPoints = el.points.map((pt) => ({
+        x: newX + (pt.x + ox - origX) * scaleX,
+        y: newY + (pt.y + oy - origY) * scaleY,
+      }));
+    }
+
+    const nextFontSize =
+      el.type === "text"
+        ? Math.max(10, Math.round((el.fontSize || el.dimensions.h || 40) * scaleY))
+        : el.fontSize;
+
+    return {
+      ...el,
+      points: nextPoints,
+      fontSize: nextFontSize,
+      dimensions: {
+        ...el.dimensions,
+        x: ex,
+        y: ey,
+        w: ew,
+        h: eh,
+        offsetX: 0,
+        offsetY: 0,
+      },
+    };
+  });
 };
 
 export interface PartialEraseResult {

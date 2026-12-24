@@ -19,7 +19,7 @@ import { Sidebar } from "./sidebar";
 import { ContextMenu } from "./context-menu";
 import { PopoverAnchor, StrokeWidthPopover } from "./stroke-width-popover";
 import { RealtimeClient } from "@/lib/realtime-client";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 interface ToolBarProps {
   canvasState: CanvasState;
@@ -42,42 +42,39 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
     canRedo,
   } = useDrawingContext();
   const [strokePopover, setStrokePopover] = useState<PopoverAnchor | null>(null);
-  const lastTapRef = useRef<{ tool: string; time: number }>({ tool: "", time: 0 });
 
   const handleToolPointerDown = (
     e: React.PointerEvent<HTMLButtonElement>,
     tool: string,
     nextState: CanvasState
   ) => {
-    const now = Date.now();
-    const isDoubleTap =
-      lastTapRef.current.tool === tool && now - lastTapRef.current.time < 500;
-    lastTapRef.current = { tool, time: now };
+    const isAlreadySelected = selectedTool === tool;
+    const supportsPopover =
+      tool === "brush" ||
+      tool === "eraser" ||
+      tool === "line" ||
+      tool === "rectangle" ||
+      tool === "ellipse" ||
+      tool === "text";
+
+    if (strokePopover?.tool === tool) {
+      e.stopPropagation();
+      setStrokePopover(null);
+      return;
+    }
 
     setCanvasState(nextState);
     setSelectedTool(tool);
     setSelection(undefined);
 
-    if (
-      isDoubleTap &&
-      (tool === "brush" ||
-        tool === "eraser" ||
-        tool === "line" ||
-        tool === "rectangle" ||
-        tool === "ellipse" ||
-        tool === "text")
-    ) {
+    if (isAlreadySelected && supportsPopover) {
       const rect = e.currentTarget.getBoundingClientRect();
-      setStrokePopover((prev) =>
-        prev?.tool === tool
-          ? null
-          : {
-              tool,
-              top: rect.bottom + 10,
-              left: rect.left + rect.width / 2 - 104,
-            }
-      );
-    } else if (strokePopover && strokePopover.tool !== tool) {
+      setStrokePopover({
+        tool,
+        top: rect.bottom + 10,
+        left: rect.left + rect.width / 2 - 104,
+      });
+    } else if (strokePopover) {
       setStrokePopover(null);
     }
   };
@@ -151,7 +148,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
         <button
           type="button"
-          title="Brush (Double-click for stroke & color)"
+          title="Brush (Click again for stroke & color)"
           className={toolBtnClass(isActive("brush", LayerType.Brush))}
           onPointerDown={(e) => selectTool(e, "brush", { mode: CanvasMode.None, layerType: LayerType.Brush })}
         >
@@ -160,7 +157,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
         <button
           type="button"
-          title="Eraser (Double-click for Element / Partial mode)"
+          title="Eraser (Click again for Element / Partial mode)"
           className={toolBtnClass(isActive("eraser", LayerType.Eraser))}
           onPointerDown={(e) => selectTool(e, "eraser", { mode: CanvasMode.None, layerType: LayerType.Eraser })}
         >
@@ -171,7 +168,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
         <button
           type="button"
-          title="Line (Double-click for stroke & color)"
+          title="Line (Click again for stroke & color)"
           className={toolBtnClass(isActive("line", LayerType.Line))}
           onPointerDown={(e) => selectTool(e, "line", { mode: CanvasMode.None, layerType: LayerType.Line })}
         >
@@ -180,7 +177,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
         <button
           type="button"
-          title="Rectangle (Double-click for stroke & color)"
+          title="Rectangle (Click again for stroke & color)"
           className={toolBtnClass(isActive("rectangle", LayerType.Rectangle))}
           onPointerDown={(e) => selectTool(e, "rectangle", { mode: CanvasMode.None, layerType: LayerType.Rectangle })}
         >
@@ -189,7 +186,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
         <button
           type="button"
-          title="Ellipse (Double-click for stroke & color)"
+          title="Ellipse (Click again for stroke & color)"
           className={toolBtnClass(isActive("ellipse", LayerType.Ellipse))}
           onPointerDown={(e) => selectTool(e, "ellipse", { mode: CanvasMode.None, layerType: LayerType.Ellipse })}
         >
@@ -198,7 +195,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
 
         <button
           type="button"
-          title="Text (Double-click for color)"
+          title="Text (Click again for color)"
           className={toolBtnClass(isActive("text", LayerType.Text))}
           onPointerDown={(e) => selectTool(e, "text", { mode: CanvasMode.None, layerType: LayerType.Text })}
         >

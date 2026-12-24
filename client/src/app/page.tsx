@@ -30,10 +30,15 @@ export default function Home() {
           type="button"
           onClick={handleStartRoom}
           title="Start collaborative room & copy link"
-          className="fixed top-3 left-24 z-20 flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/95 border border-zinc-200/90 text-xs font-medium text-zinc-700 hover:text-zinc-900 hover:bg-white shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] transition-colors cursor-pointer"
+          style={{
+            WebkitUserSelect: "none",
+            WebkitTouchCallout: "none",
+            touchAction: "manipulation",
+          }}
+          className="fixed top-3 left-24 z-20 flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/95 border border-zinc-200/90 text-xs font-medium text-zinc-700 hover:text-zinc-900 hover:bg-white shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] transition-colors cursor-pointer select-none"
         >
           <Share2 className="w-4 h-4 lg:w-5 lg:h-5" />
-          <span className="hidden sm:inline">Share</span>
+          <span className="hidden sm:inline select-none">Share</span>
         </button>
         <Canvas />
       </div>

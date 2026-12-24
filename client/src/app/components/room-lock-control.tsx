@@ -18,6 +18,33 @@ interface RoomLockControlProps {
   boardId?: string;
 }
 
+const copyTextToClipboard = async (text: string): Promise<boolean> => {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+};
+
 export const RoomLockControl = ({
   roomMeta,
   socket,
@@ -44,12 +71,10 @@ export const RoomLockControl = ({
   }
 
   const handleCopyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
+    const ok = await copyTextToClipboard(window.location.href);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard API fallback
     }
   };
 
@@ -90,17 +115,27 @@ export const RoomLockControl = ({
   const isLocked = roomMeta.readOnly || roomMeta.hasPasscode;
 
   return (
-    <div className="fixed top-3 left-24 z-20 flex items-center gap-2" ref={popoverRef}>
+    <div
+      className="fixed top-3 left-24 z-20 flex items-center gap-2 select-none"
+      style={{
+        WebkitUserSelect: "none",
+        WebkitTouchCallout: "none",
+        touchAction: "manipulation",
+      }}
+      ref={popoverRef}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <button
         type="button"
         title="Share & room settings"
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
-          "flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-medium shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] transition-colors cursor-pointer",
+          "flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-medium shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] transition-colors cursor-pointer select-none",
           isLocked
             ? "bg-indigo-50/95 border-indigo-200 text-indigo-700"
             : "bg-white/95 border-zinc-200/90 text-zinc-600 hover:text-zinc-900 hover:bg-white"
         )}
+        style={{ WebkitUserSelect: "none", WebkitTouchCallout: "none" }}
       >
         {isLocked ? (
           <Lock className="w-4 h-4 lg:w-5 lg:h-5" />
@@ -109,7 +144,7 @@ export const RoomLockControl = ({
         ) : (
           <Share2 className="w-4 h-4 lg:w-5 lg:h-5" />
         )}
-        <span className="hidden sm:inline">
+        <span className="hidden sm:inline select-none">
           {roomMeta.readOnly ? "Locked" : "Share"}
         </span>
       </button>
@@ -128,7 +163,7 @@ export const RoomLockControl = ({
             <button
               type="button"
               onClick={handleCopyLink}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl bg-zinc-100 hover:bg-zinc-200/80 text-zinc-800 transition-colors cursor-pointer"
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl bg-zinc-100 hover:bg-zinc-200/80 text-zinc-800 transition-colors cursor-pointer select-none"
             >
               {copied ? (
                 <>
@@ -151,7 +186,7 @@ export const RoomLockControl = ({
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-xs font-medium text-zinc-800">View-only lock</div>
-                  <div className="text-[11px] text-zinc-500">Only you can edit</div>
+                  <div className="text-[11px] text-zinc-500">Only host / passcode</div>
                 </div>
                 <button
                   type="button"
@@ -196,7 +231,7 @@ export const RoomLockControl = ({
                     value={passcodeInput}
                     onChange={(e) => setPasscodeInput(e.target.value)}
                     placeholder={roomMeta.hasPasscode ? "Change passcode..." : "Set passcode..."}
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-zinc-100 border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-zinc-100 border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-400 select-text"
                   />
                   <button
                     type="submit"
@@ -209,7 +244,7 @@ export const RoomLockControl = ({
             </>
           ) : (
             <p className="text-[11px] text-zinc-500">
-              Only the room host can lock the board or set a passcode.
+              Only the room host or passcode holders can lock the board or change the passcode.
             </p>
           )}
         </div>

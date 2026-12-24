@@ -10,13 +10,17 @@ import {
   deserializeMap,
   elementFinder,
   findElementsAlongSegment,
+  findElementsInRect,
   getElementBounds,
+  getGroupBounds,
+  isPointInBounds,
   partiallyEraseElement,
   pointerEventToCanvasPoint,
   resizeElement,
+  resizeGroupElements,
   serializeMap,
 } from '@/lib/utils';
-import { getResizeHandleAtPoint } from './selection-box';
+import { getGroupResizeHandleAtPoint, getResizeHandleAtPoint } from './selection-box';
 import { SelectionStyleBar } from './selection-style-bar';
 import { RenderCanvas } from './render';
 import { RealtimeClient } from '@/lib/realtime-client';
@@ -70,7 +74,12 @@ export const Canvas = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const [currText, setCurrText] = useState<string>('');
 
-  const selectedElement = Array.isArray(selection) ? selection[0] : selection;
+  const selectedElements: DrawingElement[] = Array.isArray(selection)
+    ? selection.filter(Boolean)
+    : selection
+      ? [selection]
+      : [];
+  const selectedElement = selectedElements[0];
 
   const applyZoom = useCallback(
     (nextZoomRaw: number, focalX?: number, focalY?: number) => {
@@ -281,6 +290,11 @@ export const Canvas = ({
       dimmedIds.add(eraserPreviewEle.id);
     }
 
+    const selectionNet =
+      canvasState.mode === CanvasMode.SelectionNet && canvasState.current
+        ? { origin: canvasState.origin, current: canvasState.current }
+        : null;
+
     const generator = new Shape(ctx, options);
     RenderCanvas(
       canvas,
@@ -289,7 +303,8 @@ export const Canvas = ({
       camera,
       selection,
       dimmedIds.size > 0 ? dimmedIds : undefined,
-      zoom
+      zoom,
+      selectionNet
     );
 
     const markEraseAtSegment = (from: Point, to: Point) => {
@@ -390,42 +405,95 @@ export const Canvas = ({
       }
 
       if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.None) {
-        // 1. Check resize handles on the currently selected element first
-        const liveSelected = selectedElement
-          ? elements.get(selectedElement.id) ?? selectedElement
-          : undefined;
+        const liveSelected = selectedElements.map((el) => elements.get(el.id) ?? el);
 
-        const handleHit = getResizeHandleAtPoint(point, liveSelected);
-        if (handleHit && liveSelected) {
-          const bounds = getElementBounds(liveSelected);
-          const clone =
-            liveSelected.type === 'image' ? liveSelected : structuredClone(liveSelected);
-          setCurrEle(liveSelected);
-          setCanvasState({
-            mode: CanvasMode.Resizing,
-            handle: handleHit.handle,
-            initialBounds: {
-              x: bounds.x,
-              y: bounds.y,
-              width: bounds.w,
-              height: bounds.h,
-            },
-            origin: point,
-            element: clone,
-          });
-          return;
+        // 1. Check resize handles on single or group selection first
+        if (liveSelected.length === 1) {
+          const handleHit = getResizeHandleAtPoint(point, liveSelected[0]);
+          if (handleHit) {
+            const bounds = getElementBounds(liveSelected[0]);
+            const clone =
+              liveSelected[0].type === 'image'
+                ? liveSelected[0]
+                : structuredClone(liveSelected[0]);
+            setCurrEle(liveSelected[0]);
+            setCanvasState({
+              mode: CanvasMode.Resizing,
+              handle: handleHit.handle,
+              initialBounds: {
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.w,
+                height: bounds.h,
+              },
+              origin: point,
+              element: clone,
+            });
+            return;
+          }
+        } else if (liveSelected.length > 1) {
+          const groupBounds = getGroupBounds(liveSelected);
+          const groupHandle = getGroupResizeHandleAtPoint(point, groupBounds);
+          if (groupHandle) {
+            const clones = liveSelected.map((el) =>
+              el.type === 'image' ? el : structuredClone(el)
+            );
+            setCurrEle(liveSelected[0]);
+            setCanvasState({
+              mode: CanvasMode.Resizing,
+              handle: groupHandle.handle,
+              initialBounds: {
+                x: groupBounds.x,
+                y: groupBounds.y,
+                width: groupBounds.w,
+                height: groupBounds.h,
+              },
+              origin: point,
+              element: clones[0],
+              elements: clones,
+            });
+            return;
+          }
+
+          // Clicking inside an already-selected group without Shift starts group drag
+          if (!e.shiftKey && isPointInBounds(point, groupBounds)) {
+            const clones = liveSelected.map((el) =>
+              el.type === 'image' ? el : structuredClone(el)
+            );
+            setCurrEle(liveSelected[0]);
+            setCanvasState({
+              mode: CanvasMode.Translating,
+              current: point,
+              id: clones[0].id,
+              element: clones[0],
+              elements: clones,
+            });
+            return;
+          }
         }
 
         // 2. Otherwise check if pointer hit any element
         const hitEle = elementFinder(point, elements);
         if (!hitEle || hitEle.type === 'eraser') {
-          setSelection(undefined);
-          setCurrEle(undefined);
+          if (!e.shiftKey) {
+            setSelection(undefined);
+            setCurrEle(undefined);
+          }
           setCanvasState({
-            mode: CanvasMode.None,
-            layerType: LayerType.None,
-            current: { x: point.x, y: point.y },
+            mode: CanvasMode.SelectionNet,
+            origin: point,
+            current: point,
           });
+          return;
+        }
+
+        if (e.shiftKey) {
+          const exists = liveSelected.some((el) => el.id === hitEle.id);
+          const nextGroup = exists
+            ? liveSelected.filter((el) => el.id !== hitEle.id)
+            : [...liveSelected, hitEle];
+          setSelection(nextGroup.length > 0 ? nextGroup : undefined);
+          setCurrEle(nextGroup[0]);
           return;
         }
 
@@ -434,7 +502,7 @@ export const Canvas = ({
           y: point.y - (hitEle.dimensions.offsetY || 0),
         };
 
-        setSelection(hitEle);
+        setSelection([hitEle]);
         setCurrEle(hitEle);
 
         const cloneEle = hitEle.type === 'image' ? hitEle : structuredClone(hitEle);
@@ -600,8 +668,39 @@ export const Canvas = ({
         return;
       }
 
+      if (canvasState.mode === CanvasMode.SelectionNet) {
+        const endPt = canvasState.current || canvasState.origin;
+        const hits = findElementsInRect(canvasState.origin, endPt, elements);
+        if (e.shiftKey && selectedElements.length > 0) {
+          const merged = [...selectedElements];
+          for (const h of hits) {
+            if (!merged.some((m) => m.id === h.id)) {
+              merged.push(h);
+            }
+          }
+          setSelection(merged.length > 0 ? merged : undefined);
+        } else {
+          setSelection(hits.length > 0 ? hits : undefined);
+        }
+        setCurrEle(hits[0]);
+        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.None });
+        return;
+      }
+
       if (canvasState.mode === CanvasMode.Resizing || canvasState.mode === CanvasMode.Translating) {
-        if (currEle) {
+        if (canvasState.elements && canvasState.elements.length > 1) {
+          const updatedPairs: { before: DrawingElement; after: DrawingElement }[] = [];
+          for (const beforeEl of canvasState.elements) {
+            const afterEl = elements.get(beforeEl.id) ?? beforeEl;
+            updatedPairs.push({ before: beforeEl, after: afterEl });
+          }
+          recordAction({
+            type: 'batch',
+            removed: [],
+            added: [],
+            updated: updatedPairs,
+          });
+        } else if (currEle) {
           const latest = elements.get(currEle.id) ?? currEle;
           recordAction({ type: 'update', before: canvasState.element, after: latest });
         }
@@ -672,6 +771,16 @@ export const Canvas = ({
         return;
       }
 
+      // Selection net marquee drag
+      if (canvasState.mode === CanvasMode.SelectionNet) {
+        setCanvasState({
+          mode: CanvasMode.SelectionNet,
+          origin: canvasState.origin,
+          current: point,
+        });
+        return;
+      }
+
       // Hover cursor & eraser preview feedback
       if (canvasState.mode === CanvasMode.None) {
         if (canvasState.layerType === LayerType.Eraser) {
@@ -685,13 +794,24 @@ export const Canvas = ({
         }
 
         if (canvasState.layerType === LayerType.None) {
-          const liveSelected = selectedElement
-            ? elements.get(selectedElement.id) ?? selectedElement
-            : undefined;
-          const handleHit = getResizeHandleAtPoint(point, liveSelected);
-          if (handleHit) {
-            setHoverCursor(handleHit.cursor);
-            return;
+          const liveSelected = selectedElements.map((el) => elements.get(el.id) ?? el);
+          if (liveSelected.length === 1) {
+            const handleHit = getResizeHandleAtPoint(point, liveSelected[0]);
+            if (handleHit) {
+              setHoverCursor(handleHit.cursor);
+              return;
+            }
+          } else if (liveSelected.length > 1) {
+            const groupBounds = getGroupBounds(liveSelected);
+            const groupHandle = getGroupResizeHandleAtPoint(point, groupBounds);
+            if (groupHandle) {
+              setHoverCursor(groupHandle.cursor);
+              return;
+            }
+            if (isPointInBounds(point, groupBounds)) {
+              setHoverCursor('move');
+              return;
+            }
           }
           const hoverEle = elementFinder(point, elements);
           setHoverCursor(hoverEle ? 'move' : 'default');
@@ -707,9 +827,38 @@ export const Canvas = ({
           x: point.x - canvasState.origin.x,
           y: point.y - canvasState.origin.y,
         };
+        if (canvasState.elements && canvasState.elements.length > 1) {
+          const origBounds = {
+            x: canvasState.initialBounds.x,
+            y: canvasState.initialBounds.y,
+            w: canvasState.initialBounds.width,
+            h: canvasState.initialBounds.height,
+          };
+          const resizedGroup = resizeGroupElements(
+            canvasState.elements,
+            origBounds,
+            canvasState.handle,
+            delta,
+            e.shiftKey
+          );
+          const nextMap = new Map(elements);
+          for (const r of resizedGroup) {
+            nextMap.set(r.id, r);
+          }
+          setElements(nextMap);
+          setSelection(resizedGroup);
+          setCurrEle(resizedGroup[0]);
+          if (socket && boardId) {
+            for (const r of resizedGroup) {
+              socket.emit('update-board', { data: r, boardId });
+            }
+          }
+          return;
+        }
+
         const resized = resizeElement(canvasState.element, canvasState.handle, delta, e.shiftKey);
         setCurrEle(resized);
-        setSelection(resized);
+        setSelection([resized]);
         updateElement(resized.id, resized);
 
         if (socket && boardId) {
@@ -725,6 +874,34 @@ export const Canvas = ({
       // Translating (moving) mode
       if (canvasState.mode === CanvasMode.Translating) {
         const origin = canvasState.current as Point;
+        if (canvasState.elements && canvasState.elements.length > 1) {
+          const dx = point.x - origin.x;
+          const dy = point.y - origin.y;
+          const nextMap = new Map(elements);
+          const movedGroup: DrawingElement[] = [];
+          for (const orig of canvasState.elements) {
+            const moved: DrawingElement = {
+              ...orig,
+              dimensions: {
+                ...orig.dimensions,
+                offsetX: (orig.dimensions.offsetX || 0) + dx,
+                offsetY: (orig.dimensions.offsetY || 0) + dy,
+              },
+            };
+            nextMap.set(moved.id, moved);
+            movedGroup.push(moved);
+          }
+          setElements(nextMap);
+          setSelection(movedGroup);
+          setCurrEle(movedGroup[0]);
+          if (socket && boardId) {
+            for (const m of movedGroup) {
+              socket.emit('update-board', { data: m, boardId });
+            }
+          }
+          return;
+        }
+
         const offsetX = point.x - origin.x;
         const offsetY = point.y - origin.y;
 
@@ -738,7 +915,7 @@ export const Canvas = ({
         };
 
         setCurrEle(updated);
-        setSelection(updated);
+        setSelection([updated]);
         updateElement(updated.id, updated);
 
         if (socket && boardId) {
@@ -990,15 +1167,16 @@ export const Canvas = ({
         return;
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElement) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElements.length > 0) {
         e.preventDefault();
-        const liveTarget = elements.get(selectedElement.id) ?? selectedElement;
-        recordAction({ type: 'delete', elements: [liveTarget] });
-        removeElement(liveTarget.id);
+        const liveTargets = selectedElements.map((el) => elements.get(el.id) ?? el);
+        const idsToDelete = liveTargets.map((el) => el.id);
+        recordAction({ type: 'delete', elements: liveTargets });
+        removeElements(idsToDelete);
         setSelection(undefined);
         setCurrEle(undefined);
         if (socket && boardId) {
-          socket.emit('delete-elements', { boardId, data: { ids: [liveTarget.id] } });
+          socket.emit('delete-elements', { boardId, data: { ids: idsToDelete } });
         }
       }
     };
@@ -1209,9 +1387,9 @@ export const Canvas = ({
           boardId={boardId}
         />
       )}
-      {!isReadOnly && selectedElement && canvasState.mode === CanvasMode.None && (
+      {!isReadOnly && selectedElements.length > 0 && canvasState.mode === CanvasMode.None && (
         <SelectionStyleBar
-          element={selectedElement}
+          selectedElements={selectedElements}
           socket={socket}
           boardId={boardId}
         />

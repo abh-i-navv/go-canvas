@@ -1,4 +1,4 @@
-import { getElementBounds } from "@/lib/utils";
+import { getElementBounds, getGroupBounds } from "@/lib/utils";
 import { Point, ResizeHandle } from "@/types/canvas";
 import { DrawingElement } from "../context/drawing-context";
 
@@ -80,6 +80,133 @@ export const getResizeHandleAtPoint = (
   }
 
   return null;
+};
+
+export const getGroupHandlePositions = (bounds: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}): HandleDescriptor[] => {
+  const left = bounds.x - BOX_PADDING;
+  const top = bounds.y - BOX_PADDING;
+  const right = bounds.x + bounds.w + BOX_PADDING;
+  const bottom = bounds.y + bounds.h + BOX_PADDING;
+  const midX = (left + right) / 2;
+  const midY = (top + bottom) / 2;
+
+  return [
+    { handle: "nw", x: left, y: top, cursor: "nwse-resize" },
+    { handle: "n", x: midX, y: top, cursor: "ns-resize" },
+    { handle: "ne", x: right, y: top, cursor: "nesw-resize" },
+    { handle: "e", x: right, y: midY, cursor: "ew-resize" },
+    { handle: "se", x: right, y: bottom, cursor: "nwse-resize" },
+    { handle: "s", x: midX, y: bottom, cursor: "ns-resize" },
+    { handle: "sw", x: left, y: bottom, cursor: "nesw-resize" },
+    { handle: "w", x: left, y: midY, cursor: "ew-resize" },
+  ];
+};
+
+export const getGroupResizeHandleAtPoint = (
+  point: Point,
+  bounds: { x: number; y: number; w: number; h: number }
+): HandleDescriptor | null => {
+  const handles = getGroupHandlePositions(bounds);
+  for (const descriptor of handles) {
+    if (
+      Math.abs(point.x - descriptor.x) <= HANDLE_HIT_RADIUS &&
+      Math.abs(point.y - descriptor.y) <= HANDLE_HIT_RADIUS
+    ) {
+      return descriptor;
+    }
+  }
+  return null;
+};
+
+export const drawGroupSelectionOverlay = (
+  ctx: CanvasRenderingContext2D,
+  elements: DrawingElement[]
+) => {
+  if (!elements || elements.length === 0) return;
+
+  const bounds = getGroupBounds(elements);
+  const handles = getGroupHandlePositions(bounds);
+
+  ctx.save();
+
+  // Subtle dashed outlines around individual group members
+  ctx.strokeStyle = "rgba(79, 70, 229, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  for (const el of elements) {
+    const eb = getElementBounds(el);
+    ctx.strokeRect(eb.x - 2, eb.y - 2, eb.w + 4, eb.h + 4);
+  }
+  ctx.setLineDash([]);
+
+  // Outer group bounding box
+  const left = bounds.x - BOX_PADDING;
+  const top = bounds.y - BOX_PADDING;
+  const width = bounds.w + BOX_PADDING * 2;
+  const height = bounds.h + BOX_PADDING * 2;
+
+  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(left, top, width, height, 6);
+  ctx.stroke();
+
+  const half = HANDLE_SIZE / 2;
+  for (const hnd of handles) {
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = SELECTION_COLOR;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(hnd.x - half, hnd.y - half, HANDLE_SIZE, HANDLE_SIZE, 2.5);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  const label = `${elements.length} items · ${Math.round(bounds.w)} × ${Math.round(bounds.h)}`;
+  ctx.font = "500 11px ui-sans-serif, system-ui, sans-serif";
+  const textMetrics = ctx.measureText(label);
+  const pillW = textMetrics.width + 12;
+  const pillH = 20;
+  const pillX = left + width / 2 - pillW / 2;
+  const pillY = top + height + 10;
+
+  ctx.fillStyle = SELECTION_COLOR;
+  ctx.beginPath();
+  ctx.roundRect(pillX, pillY, pillW, pillH, 5);
+  ctx.fill();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+
+  ctx.restore();
+};
+
+export const drawSelectionNetOverlay = (
+  ctx: CanvasRenderingContext2D,
+  origin: Point,
+  current: Point
+) => {
+  const x = Math.min(origin.x, current.x);
+  const y = Math.min(origin.y, current.y);
+  const w = Math.abs(current.x - origin.x);
+  const h = Math.abs(current.y - origin.y);
+
+  ctx.save();
+  ctx.fillStyle = "rgba(79, 70, 229, 0.08)";
+  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 3);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
 };
 
 export const drawSelectionOverlay = (

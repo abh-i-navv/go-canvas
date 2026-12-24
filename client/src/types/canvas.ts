@@ -88,6 +88,7 @@ export type CanvasState =
         current: Point | XYWH;
         id?: string;
         element: DrawingElement;
+        elements?: DrawingElement[];
       }
     | {
         mode: CanvasMode.Inserting;
@@ -108,6 +109,7 @@ export type CanvasState =
         handle: ResizeHandle;
         origin: Point;
         element: DrawingElement;
+        elements?: DrawingElement[];
       }
     | {
         mode: CanvasMode.Brush;

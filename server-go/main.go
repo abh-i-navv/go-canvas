@@ -534,7 +534,7 @@ func joinRoom(client *Client, roomID string, raw json.RawMessage) {
 		markBoardDirtyLocked(roomID, board)
 	}
 
-	// Verify passcode if room is passcode-protected and caller is not host
+	// Verify passcode if room is passcode-protected and caller is not already host
 	if board.PasscodeHash != "" && !isHost {
 		if jp.Passcode == "" || bcrypt.CompareHashAndPassword([]byte(board.PasscodeHash), []byte(jp.Passcode)) != nil {
 			mutex.Unlock()
@@ -550,6 +550,8 @@ func joinRoom(client *Client, roomID string, raw json.RawMessage) {
 			})
 			return
 		}
+		// Anyone who authenticates with the valid passcode can manage room lock/passcode
+		isHost = true
 	}
 
 	if rooms[roomID] == nil {
