@@ -302,9 +302,17 @@ export class Shape {
       }
       
       this.type = "brush"
-      const path = getPathData(points,options)
-
-      let p = new Path2D(path)
+      if (!Shape.brushPathCache) {
+        Shape.brushPathCache = new WeakMap()
+      }
+      let p = points ? Shape.brushPathCache.get(points) : null
+      if (!p) {
+        const path = getPathData(points, options)
+        p = new Path2D(path)
+        if (points) {
+          Shape.brushPathCache.set(points, p)
+        }
+      }
       this.ctx.save()
 
       if(dimensions && (dimensions.offsetX || dimensions.offsetY)){

@@ -92,6 +92,55 @@ export const Canvas = ({
       : [];
   const selectedElement = selectedElements[0];
 
+  const isInteractingRef = useRef(false);
+  const canvasStateRef = useRef(canvasState);
+  const currEleRef = useRef(currEle);
+  if (!isInteractingRef.current) {
+    canvasStateRef.current = canvasState;
+    currEleRef.current = currEle;
+  }
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const colorRef = useRef(color);
+  colorRef.current = color;
+  const strokeWidthRef = useRef(strokeWidth);
+  strokeWidthRef.current = strokeWidth;
+  const fillColorRef = useRef(fillColor);
+  fillColorRef.current = fillColor;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const selectedElementsRef = useRef(selectedElements);
+  selectedElementsRef.current = selectedElements;
+  const eraserModeRef = useRef(eraserMode);
+  eraserModeRef.current = eraserMode;
+  const isReadOnlyRef = useRef(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
+  const socketRef = useRef(socket);
+  socketRef.current = socket;
+  const boardIdRef = useRef(boardId);
+  boardIdRef.current = boardId;
+  const dimensionsRef = useRef(dimensions);
+  dimensionsRef.current = dimensions;
+  const currTextRef = useRef(currText);
+  currTextRef.current = currText;
+  const lastBrushSyncRef = useRef<number>(0);
+  const brushRafRef = useRef<number | null>(null);
+
+  const setCanvasStateSync = useCallback(
+    (next: any) => {
+      canvasStateRef.current = next;
+      setCanvasState(next);
+    },
+    [setCanvasState]
+  );
+
+  const setCurrEleSync = useCallback((next: DrawingElement | undefined) => {
+    currEleRef.current = next;
+    setCurrEle(next);
+  }, []);
+
   const commitTextEdit = useCallback(
     (overrideText?: string) => {
       if (
@@ -427,11 +476,39 @@ export const Canvas = ({
     };
   }, [socket, boardId, addElement, updateElement, removeElements, setElements, setSelection, recordAction]);
 
+  const commitTextEditRef = useRef(commitTextEdit);
+  commitTextEditRef.current = commitTextEdit;
+
+  const actionsRef = useRef({
+    addElement,
+    removeElement,
+    removeElements,
+    updateElement,
+    setElements,
+    setSelection,
+    recordAction,
+    undo,
+    redo,
+    applyZoom,
+  });
+  actionsRef.current = {
+    addElement,
+    removeElement,
+    removeElements,
+    updateElement,
+    setElements,
+    setSelection,
+    recordAction,
+    undo,
+    redo,
+    applyZoom,
+  };
+
+  // Render-only effect (does not detach/re-attach pointer listeners)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const ctx = canvas.getContext('2d');
     const options = {
       lineWidth: strokeWidth,
       strokeStyle: color,
@@ -457,7 +534,6 @@ export const Canvas = ({
         ? new Set<string>([currEle.id])
         : undefined;
 
-    const generator = new Shape(ctx, options);
     RenderCanvas(
       canvas,
       options,
@@ -469,9 +545,39 @@ export const Canvas = ({
       selectionNet,
       hiddenIds
     );
+  }, [
+    elements,
+    dimensions,
+    canvasState,
+    camera,
+    zoom,
+    currEle,
+    eraserPreviewEle,
+    pendingEraseIds,
+    color,
+    strokeWidth,
+    fillColor,
+    selection,
+  ]);
+
+  // Stable event listeners attached once (prevents dropped Apple Pencil strokes)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const getOptions = () => ({
+      lineWidth: strokeWidthRef.current,
+      strokeStyle: colorRef.current,
+      fillColor: fillColorRef.current,
+      lineCap: 'round',
+      lineJoin: 'round',
+    });
 
     const markEraseAtSegment = (from: Point, to: Point) => {
-      const hits = findElementsAlongSegment(from, to, elements, 10);
+      const hits = findElementsAlongSegment(from, to, elementsRef.current, 10);
       if (hits.length === 0) {
         return;
       }
@@ -488,7 +594,7 @@ export const Canvas = ({
     };
 
     const partialEraseAtSegment = (from: Point, to: Point) => {
-      const radius = Math.max(8, strokeWidth * 1.5);
+      const radius = Math.max(8, strokeWidthRef.current * 1.5);
       const currentSnapshot = new Map(elementsRef.current);
       let changed = false;
       const toDelete: string[] = [];
@@ -532,56 +638,78 @@ export const Canvas = ({
       }
 
       elementsRef.current = currentSnapshot;
-      setElements(currentSnapshot);
+      actionsRef.current.setElements(currentSnapshot);
 
-      if (socket && boardId) {
+      const sock = socketRef.current;
+      const bId = boardIdRef.current;
+      if (sock && bId) {
         if (toDelete.length > 0) {
-          socket.emit('delete-elements', { boardId, data: { ids: toDelete } });
+          sock.emit('delete-elements', { boardId: bId, data: { ids: toDelete } });
         }
         for (const u of toUpdate) {
-          socket.emit('update-board', { boardId, data: u });
+          sock.emit('update-board', { boardId: bId, data: u });
         }
         for (const a of toAdd) {
-          socket.emit('draw', { boardId, data: a });
+          sock.emit('draw', { boardId: bId, data: a });
         }
       }
     };
 
     const onPointerDown = (e: PointerEvent) => {
       e.preventDefault();
-      if (!e || !ctx) {
-        return;
+      isInteractingRef.current = true;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
       }
+
+      const cs = canvasStateRef.current;
+      const activeEl = currEleRef.current;
 
       if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Text &&
-        currEle
+        cs.mode === CanvasMode.Inserting &&
+        cs.layerType === LayerType.Text &&
+        activeEl
       ) {
-        commitTextEdit();
-        setSelection(undefined);
+        commitTextEditRef.current();
+        actionsRef.current.setSelection(undefined);
         return;
       }
-      const point = pointerEventToCanvasPoint(e as unknown as React.PointerEvent, camera, zoom);
 
-      if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Pan) {
-        setCanvasState({
+      const cam = cameraRef.current;
+      const z = zoomRef.current;
+      const point = pointerEventToCanvasPoint(
+        e as unknown as React.PointerEvent,
+        cam,
+        z
+      );
+
+      if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Pan) {
+        setCanvasStateSync({
           mode: CanvasMode.Panning,
           origin: { x: e.clientX, y: e.clientY },
-          initialCamera: { ...camera },
+          initialCamera: { ...cam },
         });
         return;
       }
 
-      if (isReadOnly) {
+      if (isReadOnlyRef.current) {
         return;
       }
 
-      if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.None) {
-        const liveSelected = selectedElements.map((el) => elements.get(el.id) ?? el);
+      const els = elementsRef.current;
+      const options = getOptions();
+      const generator = new Shape(ctx, options);
+      const sock = socketRef.current;
+      const bId = boardIdRef.current;
+
+      if (cs.mode === CanvasMode.None && cs.layerType === LayerType.None) {
+        const liveSelected = selectedElementsRef.current.map(
+          (el) => els.get(el.id) ?? el
+        );
         const isMultiSelect = e.shiftKey || e.ctrlKey || e.metaKey;
 
-        // 1. Check rotate / resize handles on single or group selection first
         if (liveSelected.length === 1) {
           const rotateHit = getRotateHandleAtPoint(point, liveSelected[0]);
           if (rotateHit) {
@@ -591,8 +719,8 @@ export const Canvas = ({
               liveSelected[0].type === 'image'
                 ? liveSelected[0]
                 : structuredClone(liveSelected[0]);
-            setCurrEle(liveSelected[0]);
-            setCanvasState({
+            setCurrEleSync(liveSelected[0]);
+            setCanvasStateSync({
               mode: CanvasMode.Rotating,
               center,
               startAngle,
@@ -609,8 +737,8 @@ export const Canvas = ({
               liveSelected[0].type === 'image'
                 ? liveSelected[0]
                 : structuredClone(liveSelected[0]);
-            setCurrEle(liveSelected[0]);
-            setCanvasState({
+            setCurrEleSync(liveSelected[0]);
+            setCanvasStateSync({
               mode: CanvasMode.Resizing,
               handle: handleHit.handle,
               initialBounds: {
@@ -635,8 +763,8 @@ export const Canvas = ({
             const clones = liveSelected.map((el) =>
               el.type === 'image' ? el : structuredClone(el)
             );
-            setCurrEle(liveSelected[0]);
-            setCanvasState({
+            setCurrEleSync(liveSelected[0]);
+            setCanvasStateSync({
               mode: CanvasMode.Rotating,
               center,
               startAngle,
@@ -652,8 +780,8 @@ export const Canvas = ({
             const clones = liveSelected.map((el) =>
               el.type === 'image' ? el : structuredClone(el)
             );
-            setCurrEle(liveSelected[0]);
-            setCanvasState({
+            setCurrEleSync(liveSelected[0]);
+            setCanvasStateSync({
               mode: CanvasMode.Resizing,
               handle: groupHandle.handle,
               initialBounds: {
@@ -669,13 +797,12 @@ export const Canvas = ({
             return;
           }
 
-          // Clicking inside an already-selected group without multi-select key starts group drag
           if (!isMultiSelect && isPointInBounds(point, groupBounds)) {
             const clones = liveSelected.map((el) =>
               el.type === 'image' ? el : structuredClone(el)
             );
-            setCurrEle(liveSelected[0]);
-            setCanvasState({
+            setCurrEleSync(liveSelected[0]);
+            setCanvasStateSync({
               mode: CanvasMode.Translating,
               current: point,
               id: clones[0].id,
@@ -686,14 +813,13 @@ export const Canvas = ({
           }
         }
 
-        // 2. Otherwise check if pointer hit any element
-        const hitEle = elementFinder(point, elements);
+        const hitEle = elementFinder(point, els);
         if (!hitEle || hitEle.type === 'eraser') {
           if (!isMultiSelect) {
-            setSelection(undefined);
-            setCurrEle(undefined);
+            actionsRef.current.setSelection(undefined);
+            setCurrEleSync(undefined);
           }
-          setCanvasState({
+          setCanvasStateSync({
             mode: CanvasMode.SelectionNet,
             origin: point,
             current: point,
@@ -706,12 +832,11 @@ export const Canvas = ({
           const nextGroup = exists
             ? liveSelected.filter((el) => el.id !== hitEle.id)
             : [...liveSelected, hitEle];
-          setSelection(nextGroup.length > 0 ? nextGroup : undefined);
-          setCurrEle(nextGroup[0]);
+          actionsRef.current.setSelection(nextGroup.length > 0 ? nextGroup : undefined);
+          setCurrEleSync(nextGroup[0]);
           return;
         }
 
-        // Double-click existing text element to edit inline
         const now = Date.now();
         const isDoubleClickText =
           hitEle.type === 'text' &&
@@ -723,14 +848,14 @@ export const Canvas = ({
           const ox = hitEle.dimensions.offsetX || 0;
           const oy = hitEle.dimensions.offsetY || 0;
           const screenPt = {
-            x: (hitEle.dimensions.x + ox) * zoom + camera.x,
-            y: (hitEle.dimensions.y + oy) * zoom + camera.y,
+            x: (hitEle.dimensions.x + ox) * z + cam.x,
+            y: (hitEle.dimensions.y + oy) * z + cam.y,
           };
           editingTextBeforeRef.current = structuredClone(hitEle);
-          setSelection(undefined);
-          setCurrEle(hitEle);
+          actionsRef.current.setSelection(undefined);
+          setCurrEleSync(hitEle);
           setCurrText(hitEle.text || '');
-          setCanvasState({
+          setCanvasStateSync({
             mode: CanvasMode.Inserting,
             layerType: LayerType.Text,
             current: screenPt,
@@ -751,110 +876,118 @@ export const Canvas = ({
           y: point.y - (hitEle.dimensions.offsetY || 0),
         };
 
-        setSelection([hitEle]);
-        setCurrEle(hitEle);
+        actionsRef.current.setSelection([hitEle]);
+        setCurrEleSync(hitEle);
 
         const cloneEle = hitEle.type === 'image' ? hitEle : structuredClone(hitEle);
-        setCanvasState({
+        setCanvasStateSync({
           mode: CanvasMode.Translating,
           current: newDimensions,
           id: hitEle.id,
           element: cloneEle,
         });
-      } else if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Line) {
-        setSelection(undefined);
-        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Line });
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Line) {
+        actionsRef.current.setSelection(undefined);
+        setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Line });
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
         const line: any = generator.line(point.x, point.y, point.x, point.y, options);
         ctx.restore();
-        if (socket && boardId) {
-          socket.emit('draw', { boardId, data: line });
+        if (sock && bId) {
+          sock.emit('draw', { boardId: bId, data: line });
         }
-        setCurrEle(line);
-        addElement(line);
-      } else if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Arrow) {
-        setSelection(undefined);
-        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Arrow });
+        setCurrEleSync(line);
+        actionsRef.current.addElement(line);
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Arrow) {
+        actionsRef.current.setSelection(undefined);
+        setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Arrow });
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
         const arrow: any = generator.arrow(point.x, point.y, point.x, point.y, options);
         ctx.restore();
-        if (socket && boardId) {
-          socket.emit('draw', { boardId, data: arrow });
+        if (sock && bId) {
+          sock.emit('draw', { boardId: bId, data: arrow });
         }
-        setCurrEle(arrow);
-        addElement(arrow);
-      } else if (
-        canvasState.mode === CanvasMode.None &&
-        canvasState.layerType === LayerType.Rectangle
-      ) {
-        setSelection(undefined);
-        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Rectangle });
+        setCurrEleSync(arrow);
+        actionsRef.current.addElement(arrow);
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Rectangle) {
+        actionsRef.current.setSelection(undefined);
+        setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Rectangle });
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
         const rect: any = generator.rectangle(point.x, point.y, 0, 0, options);
         ctx.restore();
-        setCurrEle(rect);
-        addElement(rect);
-        if (socket && boardId) {
-          socket.emit('draw', { boardId, data: rect });
+        setCurrEleSync(rect);
+        actionsRef.current.addElement(rect);
+        if (sock && bId) {
+          sock.emit('draw', { boardId: bId, data: rect });
         }
-      } else if (
-        canvasState.mode === CanvasMode.None &&
-        canvasState.layerType === LayerType.Ellipse
-      ) {
-        setSelection(undefined);
-        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Ellipse });
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Ellipse) {
+        actionsRef.current.setSelection(undefined);
+        setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Ellipse });
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
         const ellipse: any = generator.ellipse(point.x, point.y, 0, 0, options);
         ctx.restore();
-        setCurrEle(ellipse);
-        addElement(ellipse);
-        if (socket && boardId) {
-          socket.emit('draw', { boardId, data: ellipse });
+        setCurrEleSync(ellipse);
+        actionsRef.current.addElement(ellipse);
+        if (sock && bId) {
+          sock.emit('draw', { boardId: bId, data: ellipse });
         }
-      } else if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Text) {
-        setSelection(undefined);
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Text) {
+        actionsRef.current.setSelection(undefined);
         const pt = { x: e.clientX, y: e.clientY } as Point;
-        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Text, current: pt });
+        setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Text, current: pt });
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
-        const text: any = generator.textBox(point.x, point.y, 0, 0, currText, options);
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
+        const text: any = generator.textBox(point.x, point.y, 0, 0, currTextRef.current, options);
         ctx.restore();
-        setCurrEle(text);
-        addElement(text);
-        if (socket && boardId) {
-          socket.emit('draw', { boardId, data: text });
+        setCurrEleSync(text);
+        actionsRef.current.addElement(text);
+        if (sock && bId) {
+          sock.emit('draw', { boardId: bId, data: text });
         }
         setTimeout(() => {
           inputRef.current?.focus();
         }, 0);
-      } else if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Brush) {
-        setSelection(undefined);
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Brush) {
+        actionsRef.current.setSelection(undefined);
         const points = [{ x: point.x, y: point.y }];
-        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Brush, current: points });
+        setCanvasStateSync({
+          mode: CanvasMode.Inserting,
+          layerType: LayerType.Brush,
+          current: points,
+        });
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
         const brush: any = generator.brush(point.x, point.y, 5, 5, points, options);
         ctx.restore();
-        setCurrEle(brush);
-        addElement(brush);
-        if (socket && boardId) {
-          socket.emit('draw', { boardId, data: brush });
+        if (brush) {
+          const nextMap = new Map(els);
+          nextMap.set(brush.id, brush);
+          elementsRef.current = nextMap;
+          setCurrEleSync(brush);
+          actionsRef.current.addElement(brush);
+          lastBrushSyncRef.current = Date.now();
+          if (sock && bId) {
+            sock.emit('draw', { boardId: bId, data: brush });
+          }
         }
-      } else if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Eraser) {
-        setSelection(undefined);
-        setCurrEle(undefined);
-        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Eraser, current: point });
-        if (eraserMode === 'partial') {
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Eraser) {
+        actionsRef.current.setSelection(undefined);
+        setCurrEleSync(undefined);
+        setCanvasStateSync({
+          mode: CanvasMode.Inserting,
+          layerType: LayerType.Eraser,
+          current: point,
+        });
+        if (eraserModeRef.current === 'partial') {
           partialBatchRef.current = { beforeMap: new Map(), addedIds: new Set() };
           partialEraseAtSegment(point, point);
         } else {
@@ -867,21 +1000,35 @@ export const Canvas = ({
 
     const onPointerUp = (e: PointerEvent) => {
       e.preventDefault();
+      isInteractingRef.current = false;
+      try {
+        if (canvas.hasPointerCapture(e.pointerId)) {
+          canvas.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
 
-      if (canvasState.mode === CanvasMode.Panning) {
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Pan });
+      const cs = canvasStateRef.current;
+      const activeEl = currEleRef.current;
+      const els = elementsRef.current;
+      const sock = socketRef.current;
+      const bId = boardIdRef.current;
+
+      if (cs.mode === CanvasMode.Panning) {
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Pan });
         return;
       }
 
-      if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Eraser) {
-        if (eraserMode === 'partial') {
+      if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Eraser) {
+        if (eraserModeRef.current === 'partial') {
           const { beforeMap, addedIds } = partialBatchRef.current;
           const removed: DrawingElement[] = [];
           const updated: { before: DrawingElement; after: DrawingElement }[] = [];
           const added: DrawingElement[] = [];
 
           beforeMap.forEach((beforeEl, id) => {
-            const afterEl = elementsRef.current.get(id);
+            const afterEl = els.get(id);
             if (!afterEl) {
               removed.push(beforeEl);
             } else if (afterEl !== beforeEl) {
@@ -889,14 +1036,14 @@ export const Canvas = ({
             }
           });
           addedIds.forEach((id) => {
-            const el = elementsRef.current.get(id);
+            const el = els.get(id);
             if (el) {
               added.push(el);
             }
           });
 
           if (removed.length > 0 || updated.length > 0 || added.length > 0) {
-            recordAction({ type: 'batch', removed, added, updated });
+            actionsRef.current.recordAction({ type: 'batch', removed, added, updated });
           }
           partialBatchRef.current = { beforeMap: new Map(), addedIds: new Set() };
         } else {
@@ -904,166 +1051,171 @@ export const Canvas = ({
           if (idsToDelete.length > 0) {
             const deletedElements: DrawingElement[] = [];
             for (const id of idsToDelete) {
-              const el = elements.get(id);
+              const el = els.get(id);
               if (el) {
                 deletedElements.push(el);
               }
             }
             if (deletedElements.length > 0) {
-              recordAction({ type: 'delete', elements: deletedElements });
+              actionsRef.current.recordAction({ type: 'delete', elements: deletedElements });
             }
-            removeElements(idsToDelete);
-            if (selectedElement && idsToDelete.includes(selectedElement.id)) {
-              setSelection(undefined);
-              setCurrEle(undefined);
+            actionsRef.current.removeElements(idsToDelete);
+            const curSel = selectedElementsRef.current[0];
+            if (curSel && idsToDelete.includes(curSel.id)) {
+              actionsRef.current.setSelection(undefined);
+              setCurrEleSync(undefined);
             }
-            if (socket && boardId) {
-              socket.emit('delete-elements', { boardId, data: { ids: idsToDelete } });
+            if (sock && bId) {
+              sock.emit('delete-elements', { boardId: bId, data: { ids: idsToDelete } });
             }
           }
           pendingEraseRef.current = new Set();
           setPendingEraseIds(new Set());
         }
         setEraserPreviewEle(null);
-        setCurrEle(undefined);
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Eraser });
+        setCurrEleSync(undefined);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Eraser });
         return;
       }
 
-      if (canvasState.mode === CanvasMode.SelectionNet) {
-        const endPt = canvasState.current || canvasState.origin;
-        const hits = findElementsInRect(canvasState.origin, endPt, elements);
+      if (cs.mode === CanvasMode.SelectionNet) {
+        const endPt = cs.current || cs.origin;
+        const hits = findElementsInRect(cs.origin, endPt, els);
         const isMultiSelect = e.shiftKey || e.ctrlKey || e.metaKey;
-        if (isMultiSelect && selectedElements.length > 0) {
-          const merged = [...selectedElements];
+        const prevSel = selectedElementsRef.current;
+        if (isMultiSelect && prevSel.length > 0) {
+          const merged = [...prevSel];
           for (const h of hits) {
             if (!merged.some((m) => m.id === h.id)) {
               merged.push(h);
             }
           }
-          setSelection(merged.length > 0 ? merged : undefined);
+          actionsRef.current.setSelection(merged.length > 0 ? merged : undefined);
         } else {
-          setSelection(hits.length > 0 ? hits : undefined);
+          actionsRef.current.setSelection(hits.length > 0 ? hits : undefined);
         }
-        setCurrEle(hits[0]);
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.None });
+        setCurrEleSync(hits[0]);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.None });
         return;
       }
 
       if (
-        canvasState.mode === CanvasMode.Resizing ||
-        canvasState.mode === CanvasMode.Translating ||
-        canvasState.mode === CanvasMode.Rotating
+        cs.mode === CanvasMode.Resizing ||
+        cs.mode === CanvasMode.Translating ||
+        cs.mode === CanvasMode.Rotating
       ) {
-        if (
-          'elements' in canvasState &&
-          canvasState.elements &&
-          canvasState.elements.length > 1
-        ) {
+        if ('elements' in cs && cs.elements && cs.elements.length > 1) {
           const updatedPairs: { before: DrawingElement; after: DrawingElement }[] = [];
-          for (const beforeEl of canvasState.elements) {
-            const afterEl = elements.get(beforeEl.id) ?? beforeEl;
+          for (const beforeEl of cs.elements) {
+            const afterEl = els.get(beforeEl.id) ?? beforeEl;
             updatedPairs.push({ before: beforeEl, after: afterEl });
           }
-          recordAction({
+          actionsRef.current.recordAction({
             type: 'batch',
             removed: [],
             added: [],
             updated: updatedPairs,
           });
-        } else if (currEle) {
-          const latest = elements.get(currEle.id) ?? currEle;
-          recordAction({ type: 'update', before: canvasState.element, after: latest });
+        } else if (activeEl) {
+          const latest = els.get(activeEl.id) ?? activeEl;
+          actionsRef.current.recordAction({
+            type: 'update',
+            before: cs.element,
+            after: latest,
+          });
         }
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.None });
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.None });
         return;
       }
 
-      if (!currEle) {
+      if (!activeEl) {
         return;
       }
 
-      const finalized = elements.get(currEle.id) ?? currEle;
+      const finalized = els.get(activeEl.id) ?? activeEl;
 
-      if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Rectangle) {
-        recordAction({ type: 'add', elements: [finalized] });
-        setCurrEle(undefined);
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Rectangle });
-      } else if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Line
-      ) {
-        recordAction({ type: 'add', elements: [finalized] });
-        setCurrEle(undefined);
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Line });
-      } else if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Arrow
-      ) {
-        recordAction({ type: 'add', elements: [finalized] });
-        setCurrEle(undefined);
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Arrow });
-      } else if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Ellipse
-      ) {
-        recordAction({ type: 'add', elements: [finalized] });
-        setCurrEle(undefined);
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Ellipse });
-      } else if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Brush
-      ) {
-        recordAction({ type: 'add', elements: [finalized] });
-        setCurrEle(undefined);
-        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Brush });
+      if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Rectangle) {
+        actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
+        setCurrEleSync(undefined);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Rectangle });
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Line) {
+        actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
+        setCurrEleSync(undefined);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Line });
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Arrow) {
+        actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
+        setCurrEleSync(undefined);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Arrow });
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Ellipse) {
+        actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
+        setCurrEleSync(undefined);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Ellipse });
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Brush) {
+        const finalized = els.get(activeEl.id) ?? activeEl;
+        if (brushRafRef.current !== null) {
+          cancelAnimationFrame(brushRafRef.current);
+          brushRafRef.current = null;
+        }
+        actionsRef.current.updateElement(finalized.id, finalized);
+        actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
+        if (sock && bId) {
+          sock.emit('update-board', { data: finalized, boardId: bId });
+        }
+        setCurrEleSync(undefined);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Brush });
       }
     };
 
     const onPointerMove = (e: PointerEvent) => {
       e.preventDefault();
-      if (!ctx) {
-        return;
-      }
 
-      const point = pointerEventToCanvasPoint(e as unknown as React.PointerEvent, camera, zoom);
+      const cs = canvasStateRef.current;
+      const cam = cameraRef.current;
+      const z = zoomRef.current;
+      const els = elementsRef.current;
+      const sock = socketRef.current;
+      const bId = boardIdRef.current;
+      const options = getOptions();
+      const generator = new Shape(ctx, options);
 
-      // Panning drag
-      if (canvasState.mode === CanvasMode.Panning) {
+      const point = pointerEventToCanvasPoint(
+        e as unknown as React.PointerEvent,
+        cam,
+        z
+      );
+
+      if (cs.mode === CanvasMode.Panning) {
         setCamera({
-          x: canvasState.initialCamera.x + (e.clientX - canvasState.origin.x),
-          y: canvasState.initialCamera.y + (e.clientY - canvasState.origin.y),
+          x: cs.initialCamera.x + (e.clientX - cs.origin.x),
+          y: cs.initialCamera.y + (e.clientY - cs.origin.y),
         });
         return;
       }
 
-      // Eraser drag
-      if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Eraser) {
-        const prevPt = (canvasState.current as Point) || point;
-        if (eraserMode === 'partial') {
+      if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Eraser) {
+        const prevPt = (cs.current as Point) || point;
+        if (eraserModeRef.current === 'partial') {
           partialEraseAtSegment(prevPt, point);
         } else {
           markEraseAtSegment(prevPt, point);
         }
-        canvasState.current = point;
+        cs.current = point;
         return;
       }
 
-      // Selection net marquee drag
-      if (canvasState.mode === CanvasMode.SelectionNet) {
-        setCanvasState({
+      if (cs.mode === CanvasMode.SelectionNet) {
+        setCanvasStateSync({
           mode: CanvasMode.SelectionNet,
-          origin: canvasState.origin,
+          origin: cs.origin,
           current: point,
         });
         return;
       }
 
-      // Hover cursor & eraser preview feedback
-      if (canvasState.mode === CanvasMode.None) {
-        if (canvasState.layerType === LayerType.Eraser) {
-          if (eraserMode === 'element') {
-            const hit = elementFinder(point, elements);
+      if (cs.mode === CanvasMode.None) {
+        if (cs.layerType === LayerType.Eraser) {
+          if (eraserModeRef.current === 'element') {
+            const hit = elementFinder(point, els);
             setEraserPreviewEle((prev) => (prev?.id === hit?.id ? prev : hit));
           } else {
             setEraserPreviewEle(null);
@@ -1071,8 +1223,10 @@ export const Canvas = ({
           return;
         }
 
-        if (canvasState.layerType === LayerType.None) {
-          const liveSelected = selectedElements.map((el) => elements.get(el.id) ?? el);
+        if (cs.layerType === LayerType.None) {
+          const liveSelected = selectedElementsRef.current.map(
+            (el) => els.get(el.id) ?? el
+          );
           if (liveSelected.length === 1) {
             if (getRotateHandleAtPoint(point, liveSelected[0])) {
               setHoverCursor('grab');
@@ -1099,7 +1253,7 @@ export const Canvas = ({
               return;
             }
           }
-          const hoverEle = elementFinder(point, elements);
+          const hoverEle = elementFinder(point, els);
           setHoverCursor(hoverEle ? 'move' : 'default');
           return;
         }
@@ -1107,124 +1261,105 @@ export const Canvas = ({
         return;
       }
 
-      // Rotating mode
-      if (canvasState.mode === CanvasMode.Rotating) {
-        const currAngle = Math.atan2(
-          point.y - canvasState.center.y,
-          point.x - canvasState.center.x
-        );
-        let deltaAngle = currAngle - canvasState.startAngle;
+      if (cs.mode === CanvasMode.Rotating) {
+        const currAngle = Math.atan2(point.y - cs.center.y, point.x - cs.center.x);
+        let deltaAngle = currAngle - cs.startAngle;
         if (e.shiftKey) {
-          const snap = Math.PI / 12; // 15 deg
+          const snap = Math.PI / 12;
           deltaAngle = Math.round(deltaAngle / snap) * snap;
         }
 
-        if (
-          'elements' in canvasState &&
-          canvasState.elements &&
-          canvasState.elements.length > 1
-        ) {
-          const rotatedGroup = rotateGroupElements(
-            canvasState.elements,
-            canvasState.center,
-            deltaAngle
-          );
-          const nextMap = new Map(elements);
+        if ('elements' in cs && cs.elements && cs.elements.length > 1) {
+          const rotatedGroup = rotateGroupElements(cs.elements, cs.center, deltaAngle);
+          const nextMap = new Map(els);
           for (const r of rotatedGroup) {
             nextMap.set(r.id, r);
           }
-          setElements(nextMap);
-          setSelection(rotatedGroup);
-          setCurrEle(rotatedGroup[0]);
-          if (socket && boardId) {
+          elementsRef.current = nextMap;
+          actionsRef.current.setElements(nextMap);
+          actionsRef.current.setSelection(rotatedGroup);
+          setCurrEleSync(rotatedGroup[0]);
+          if (sock && bId) {
             for (const r of rotatedGroup) {
-              socket.emit('update-board', { data: r, boardId });
+              sock.emit('update-board', { data: r, boardId: bId });
             }
           }
           return;
         }
 
-        const nextRotation = canvasState.initialRotation + deltaAngle;
+        const nextRotation = cs.initialRotation + deltaAngle;
         const rotated: DrawingElement = {
-          ...canvasState.element,
+          ...cs.element,
           rotation: nextRotation,
         };
-        setCurrEle(rotated);
-        setSelection([rotated]);
-        updateElement(rotated.id, rotated);
-        if (socket && boardId) {
-          socket.emit('update-board', { data: rotated, boardId });
+        setCurrEleSync(rotated);
+        actionsRef.current.setSelection([rotated]);
+        actionsRef.current.updateElement(rotated.id, rotated);
+        if (sock && bId) {
+          sock.emit('update-board', { data: rotated, boardId: bId });
         }
         return;
       }
 
-      // Resizing mode
-      if (canvasState.mode === CanvasMode.Resizing) {
+      if (cs.mode === CanvasMode.Resizing) {
         const delta = {
-          x: point.x - canvasState.origin.x,
-          y: point.y - canvasState.origin.y,
+          x: point.x - cs.origin.x,
+          y: point.y - cs.origin.y,
         };
-        if (
-          'elements' in canvasState &&
-          canvasState.elements &&
-          canvasState.elements.length > 1
-        ) {
+        if ('elements' in cs && cs.elements && cs.elements.length > 1) {
           const origBounds = {
-            x: canvasState.initialBounds.x,
-            y: canvasState.initialBounds.y,
-            w: canvasState.initialBounds.width,
-            h: canvasState.initialBounds.height,
+            x: cs.initialBounds.x,
+            y: cs.initialBounds.y,
+            w: cs.initialBounds.width,
+            h: cs.initialBounds.height,
           };
           const resizedGroup = resizeGroupElements(
-            canvasState.elements,
+            cs.elements,
             origBounds,
-            canvasState.handle,
+            cs.handle,
             delta,
             e.shiftKey
           );
-          const nextMap = new Map(elements);
+          const nextMap = new Map(els);
           for (const r of resizedGroup) {
             nextMap.set(r.id, r);
           }
-          setElements(nextMap);
-          setSelection(resizedGroup);
-          setCurrEle(resizedGroup[0]);
-          if (socket && boardId) {
+          elementsRef.current = nextMap;
+          actionsRef.current.setElements(nextMap);
+          actionsRef.current.setSelection(resizedGroup);
+          setCurrEleSync(resizedGroup[0]);
+          if (sock && bId) {
             for (const r of resizedGroup) {
-              socket.emit('update-board', { data: r, boardId });
+              sock.emit('update-board', { data: r, boardId: bId });
             }
           }
           return;
         }
 
-        const resized = resizeElement(canvasState.element, canvasState.handle, delta, e.shiftKey);
-        setCurrEle(resized);
-        setSelection([resized]);
-        updateElement(resized.id, resized);
+        const resized = resizeElement(cs.element, cs.handle, delta, e.shiftKey);
+        setCurrEleSync(resized);
+        actionsRef.current.setSelection([resized]);
+        actionsRef.current.updateElement(resized.id, resized);
 
-        if (socket && boardId) {
-          socket.emit('update-board', { data: resized, boardId });
+        if (sock && bId) {
+          sock.emit('update-board', { data: resized, boardId: bId });
         }
         return;
       }
 
-      if (!currEle) {
+      const activeEl = currEleRef.current;
+      if (!activeEl) {
         return;
       }
 
-      // Translating (moving) mode
-      if (canvasState.mode === CanvasMode.Translating) {
-        const origin = canvasState.current as Point;
-        if (
-          'elements' in canvasState &&
-          canvasState.elements &&
-          canvasState.elements.length > 1
-        ) {
+      if (cs.mode === CanvasMode.Translating) {
+        const origin = cs.current as Point;
+        if ('elements' in cs && cs.elements && cs.elements.length > 1) {
           const dx = point.x - origin.x;
           const dy = point.y - origin.y;
-          const nextMap = new Map(elements);
+          const nextMap = new Map(els);
           const movedGroup: DrawingElement[] = [];
-          for (const orig of canvasState.elements) {
+          for (const orig of cs.elements) {
             const moved: DrawingElement = {
               ...orig,
               dimensions: {
@@ -1236,12 +1371,13 @@ export const Canvas = ({
             nextMap.set(moved.id, moved);
             movedGroup.push(moved);
           }
-          setElements(nextMap);
-          setSelection(movedGroup);
-          setCurrEle(movedGroup[0]);
-          if (socket && boardId) {
+          elementsRef.current = nextMap;
+          actionsRef.current.setElements(nextMap);
+          actionsRef.current.setSelection(movedGroup);
+          setCurrEleSync(movedGroup[0]);
+          if (sock && bId) {
             for (const m of movedGroup) {
-              socket.emit('update-board', { data: m, boardId });
+              sock.emit('update-board', { data: m, boardId: bId });
             }
           }
           return;
@@ -1251,28 +1387,27 @@ export const Canvas = ({
         const offsetY = point.y - origin.y;
 
         const updated: DrawingElement = {
-          ...currEle,
+          ...activeEl,
           dimensions: {
-            ...currEle.dimensions,
+            ...activeEl.dimensions,
             offsetX,
             offsetY,
           },
         };
 
-        setCurrEle(updated);
-        setSelection([updated]);
-        updateElement(updated.id, updated);
+        setCurrEleSync(updated);
+        actionsRef.current.setSelection([updated]);
+        actionsRef.current.updateElement(updated.id, updated);
 
-        if (socket && boardId) {
-          socket.emit('update-board', { data: updated, boardId });
+        if (sock && bId) {
+          sock.emit('update-board', { data: updated, boardId: bId });
         }
         return;
       }
 
-      // Inserting shapes
-      if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Line) {
-        const ox = currEle.dimensions.x;
-        const oy = currEle.dimensions.y;
+      if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Line) {
+        const ox = activeEl.dimensions.x;
+        const oy = activeEl.dimensions.y;
         let endX = point.x;
         let endY = point.y;
 
@@ -1287,25 +1422,17 @@ export const Canvas = ({
         }
 
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
-        const newLine: any = generator.line(
-          ox,
-          oy,
-          endX,
-          endY,
-          currEle.options,
-          null,
-          currEle.id
-        );
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
+        const newLine: any = generator.line(ox, oy, endX, endY, activeEl.options, null, activeEl.id);
         ctx.restore();
-        updateElement(currEle.id, newLine);
-        if (socket && boardId) {
-          socket.emit('update-board', { data: newLine, boardId });
+        actionsRef.current.updateElement(activeEl.id, newLine);
+        if (sock && bId) {
+          sock.emit('update-board', { data: newLine, boardId: bId });
         }
-      } else if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Arrow) {
-        const ox = currEle.dimensions.x;
-        const oy = currEle.dimensions.y;
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Arrow) {
+        const ox = activeEl.dimensions.x;
+        const oy = activeEl.dimensions.y;
         let endX = point.x;
         let endY = point.y;
 
@@ -1320,28 +1447,17 @@ export const Canvas = ({
         }
 
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
-        const newArrow: any = generator.arrow(
-          ox,
-          oy,
-          endX,
-          endY,
-          currEle.options,
-          null,
-          currEle.id
-        );
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
+        const newArrow: any = generator.arrow(ox, oy, endX, endY, activeEl.options, null, activeEl.id);
         ctx.restore();
-        updateElement(currEle.id, newArrow);
-        if (socket && boardId) {
-          socket.emit('update-board', { data: newArrow, boardId });
+        actionsRef.current.updateElement(activeEl.id, newArrow);
+        if (sock && bId) {
+          sock.emit('update-board', { data: newArrow, boardId: bId });
         }
-      } else if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Rectangle
-      ) {
-        const ox = currEle.dimensions.x;
-        const oy = currEle.dimensions.y;
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Rectangle) {
+        const ox = activeEl.dimensions.x;
+        const oy = activeEl.dimensions.y;
         const dx = point.x - ox;
         const dy = point.y - oy;
         let x = Math.min(ox, point.x);
@@ -1358,28 +1474,17 @@ export const Canvas = ({
         }
 
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
-        const newRect: any = generator.rectangle(
-          x,
-          y,
-          w,
-          h,
-          currEle.options,
-          null,
-          currEle.id
-        );
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
+        const newRect: any = generator.rectangle(x, y, w, h, activeEl.options, null, activeEl.id);
         ctx.restore();
-        updateElement(currEle.id, newRect);
-        if (socket && boardId) {
-          socket.emit('update-board', { data: newRect, boardId });
+        actionsRef.current.updateElement(activeEl.id, newRect);
+        if (sock && bId) {
+          sock.emit('update-board', { data: newRect, boardId: bId });
         }
-      } else if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Ellipse
-      ) {
-        const ox = currEle.dimensions.x;
-        const oy = currEle.dimensions.y;
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Ellipse) {
+        const ox = activeEl.dimensions.x;
+        const oy = activeEl.dimensions.y;
         const dx = point.x - ox;
         const dy = point.y - oy;
         let x = Math.min(ox, point.x);
@@ -1396,31 +1501,33 @@ export const Canvas = ({
         }
 
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
-        const newEllipse: any = generator.ellipse(
-          x,
-          y,
-          w,
-          h,
-          currEle.options,
-          null,
-          currEle.id
-        );
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
+        const newEllipse: any = generator.ellipse(x, y, w, h, activeEl.options, null, activeEl.id);
         ctx.restore();
-        updateElement(currEle.id, newEllipse);
-        if (socket && boardId) {
-          socket.emit('update-board', { data: newEllipse, boardId });
+        actionsRef.current.updateElement(activeEl.id, newEllipse);
+        if (sock && bId) {
+          sock.emit('update-board', { data: newEllipse, boardId: bId });
         }
-      } else if (
-        canvasState.mode === CanvasMode.Inserting &&
-        canvasState.layerType === LayerType.Brush
-      ) {
-        let newPts = canvasState.current as Point[];
-        const currPt = { x: point.x, y: point.y };
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Brush) {
+        const coalesced =
+          typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+        const rawEvents = coalesced.length > 0 ? coalesced : [e];
 
-        newPts = [...newPts, currPt];
-        canvasState.current = newPts;
+        const existingPts = (cs.current as Point[]) || [];
+        const newPts = [...existingPts];
+        for (const ce of rawEvents) {
+          const cp = pointerEventToCanvasPoint(
+            ce as unknown as React.PointerEvent,
+            cam,
+            z
+          );
+          const last = newPts[newPts.length - 1];
+          if (!last || last.x !== cp.x || last.y !== cp.y) {
+            newPts.push(cp);
+          }
+        }
+        cs.current = newPts;
 
         let minX = Number.MAX_SAFE_INTEGER;
         let minY = Number.MAX_SAFE_INTEGER;
@@ -1434,45 +1541,71 @@ export const Canvas = ({
           maxY = Math.max(newPts[i].y, maxY);
         }
 
-        ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(zoom, zoom);
         const newSvg = generator.brush(
           minX,
           minY,
           Math.abs(maxX - minX),
           Math.abs(maxY - minY),
           newPts,
-          currEle.options,
+          activeEl.options,
           null,
-          currEle.id
+          activeEl.id
         );
-        ctx.restore();
-        updateElement(currEle.id, newSvg);
-        if (socket && boardId) {
-          socket.emit('update-board', { data: newSvg, boardId });
+
+        if (newSvg) {
+          elementsRef.current.set(activeEl.id, newSvg);
+          currEleRef.current = newSvg;
+          if (brushRafRef.current === null) {
+            brushRafRef.current = requestAnimationFrame(() => {
+              brushRafRef.current = null;
+              RenderCanvas(
+                canvas,
+                getOptions(),
+                elementsRef.current,
+                cameraRef.current,
+                selectionRef.current,
+                undefined,
+                zoomRef.current
+              );
+            });
+          }
+
+          const now = Date.now();
+          if (now - lastBrushSyncRef.current >= 32) {
+            lastBrushSyncRef.current = now;
+            actionsRef.current.updateElement(activeEl.id, newSvg);
+            if (sock && bId) {
+              sock.emit('update-board', { data: newSvg, boardId: bId });
+            }
+          }
         }
       }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Text && currEle) {
+      const cs = canvasStateRef.current;
+      const activeEl = currEleRef.current;
+      const els = elementsRef.current;
+      const sock = socketRef.current;
+      const bId = boardIdRef.current;
+
+      if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Text && activeEl) {
         if (e.key === 'Enter') {
           e.preventDefault();
-          commitTextEdit();
+          commitTextEditRef.current();
         } else if (e.key === 'Escape') {
           e.preventDefault();
           const editingBefore = editingTextBeforeRef.current;
           editingTextBeforeRef.current = null;
           if (!editingBefore) {
-            removeElement(currEle.id);
+            actionsRef.current.removeElement(activeEl.id);
           }
-          setCanvasState({
+          setCanvasStateSync({
             mode: CanvasMode.None,
             layerType: editingBefore ? LayerType.None : LayerType.Text,
           });
           setCurrText('');
-          setCurrEle(undefined);
+          setCurrEleSync(undefined);
         }
         return;
       }
@@ -1485,72 +1618,79 @@ export const Canvas = ({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
-          redo(socket, boardId);
+          actionsRef.current.redo(sock, bId);
         } else {
-          undo(socket, boardId);
+          actionsRef.current.undo(sock, bId);
         }
         return;
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
-        redo(socket, boardId);
+        actionsRef.current.redo(sock, bId);
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedElementsRef.current.length > 0) {
         e.preventDefault();
-        applyZoom(zoom + 0.15);
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key === '-') {
-        e.preventDefault();
-        applyZoom(zoom - 0.15);
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedElements.length > 0) {
-        e.preventDefault();
-        copiedElementsRef.current = selectedElements.map((el) => {
-          const live = elements.get(el.id) ?? el;
+        copiedElementsRef.current = selectedElementsRef.current.map((el) => {
+          const live = els.get(el.id) ?? el;
           return live.type === 'image' ? { ...live } : structuredClone(live);
         });
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        actionsRef.current.applyZoom(zoomRef.current + 0.15);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+        e.preventDefault();
+        actionsRef.current.applyZoom(zoomRef.current - 0.15);
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key === '0') {
         e.preventDefault();
-        applyZoom(1);
+        actionsRef.current.applyZoom(1);
         return;
       }
 
-      if (isReadOnly) {
+      if (isReadOnlyRef.current) {
         return;
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElements.length > 0) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementsRef.current.length > 0) {
         e.preventDefault();
-        const liveTargets = selectedElements.map((el) => elements.get(el.id) ?? el);
+        const liveTargets = selectedElementsRef.current.map((el) => els.get(el.id) ?? el);
         const idsToDelete = liveTargets.map((el) => el.id);
-        recordAction({ type: 'delete', elements: liveTargets });
-        removeElements(idsToDelete);
-        setSelection(undefined);
-        setCurrEle(undefined);
-        if (socket && boardId) {
-          socket.emit('delete-elements', { boardId, data: { ids: idsToDelete } });
+        actionsRef.current.recordAction({ type: 'delete', elements: liveTargets });
+        actionsRef.current.removeElements(idsToDelete);
+        actionsRef.current.setSelection(undefined);
+        setCurrEleSync(undefined);
+        if (sock && bId) {
+          sock.emit('delete-elements', { boardId: bId, data: { ids: idsToDelete } });
         }
       }
     };
 
     const onPaste = (event: ClipboardEvent) => {
-      if (!ctx || isReadOnly) {
+      if (isReadOnlyRef.current) {
         return;
       }
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
         return;
       }
+
+      const cam = cameraRef.current;
+      const z = zoomRef.current;
+      const dims = dimensionsRef.current;
+      const sock = socketRef.current;
+      const bId = boardIdRef.current;
+      const generator = new Shape(ctx, getOptions());
 
       let hasImageInClipboard = false;
       if (event.clipboardData) {
@@ -1567,7 +1707,6 @@ export const Canvas = ({
 
                 const image = new Image();
                 image.onload = () => {
-                  // Compress & downscale pasted images to keep payloads small
                   const maxEncodeDim = 1200;
                   let encW = image.width;
                   let encH = image.height;
@@ -1598,14 +1737,14 @@ export const Canvas = ({
                     w = Math.round(w * ratio);
                     h = Math.round(h * ratio);
                   }
-                  const posX = Math.round((dimensions.width / 2 - camera.x) / zoom - w / 2);
-                  const posY = Math.round((dimensions.height / 2 - camera.y) / zoom - h / 2);
+                  const posX = Math.round((dims.width / 2 - cam.x) / z - w / 2);
+                  const posY = Math.round((dims.height / 2 - cam.y) / z - h / 2);
                   const newImg = generator.img(posX, posY, w, h, compressedUrl);
                   if (newImg) {
-                    addElement(newImg);
-                    recordAction({ type: 'add', elements: [newImg] });
-                    if (socket && boardId) {
-                      socket.emit('draw', { boardId, data: newImg });
+                    actionsRef.current.addElement(newImg);
+                    actionsRef.current.recordAction({ type: 'add', elements: [newImg] });
+                    if (sock && bId) {
+                      sock.emit('draw', { boardId: bId, data: newImg });
                     }
                   }
                 };
@@ -1639,62 +1778,48 @@ export const Canvas = ({
         copiedElementsRef.current = pasted.map((el) =>
           el.type === 'image' ? { ...el } : structuredClone(el)
         );
-        setElements(nextMap);
-        setSelection(pasted);
-        recordAction({ type: 'add', elements: pasted });
-        if (socket && boardId) {
+        actionsRef.current.setElements(nextMap);
+        actionsRef.current.setSelection(pasted);
+        actionsRef.current.recordAction({ type: 'add', elements: pasted });
+        if (sock && bId) {
           for (const p of pasted) {
-            socket.emit('draw', { boardId, data: p });
+            sock.emit('draw', { boardId: bId, data: p });
           }
         }
       }
     };
 
+    // Prevent iPadOS Safari Scribble & native touch gestures from intercepting Apple Pencil
+    const preventTouch = (e: TouchEvent) => {
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+    };
+
+    canvas.addEventListener('touchstart', preventTouch, { passive: false });
+    canvas.addEventListener('touchmove', preventTouch, { passive: false });
     canvas.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('pointercancel', onPointerUp);
     canvas.addEventListener('pointermove', onPointerMove);
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('paste', onPaste);
 
     return () => {
+      if (brushRafRef.current !== null) {
+        cancelAnimationFrame(brushRafRef.current);
+        brushRafRef.current = null;
+      }
+      canvas.removeEventListener('touchstart', preventTouch);
+      canvas.removeEventListener('touchmove', preventTouch);
       canvas.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('pointermove', onPointerMove);
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('paste', onPaste);
     };
-  }, [
-    elements,
-    dimensions,
-    canvasState,
-    camera,
-    zoom,
-    currText,
-    currEle,
-    eraserPreviewEle,
-    pendingEraseIds,
-    color,
-    strokeWidth,
-    selection,
-    selectedElement,
-    backgroundColor,
-    fillColor,
-    eraserMode,
-    isReadOnly,
-    socket,
-    boardId,
-    addElement,
-    removeElement,
-    removeElements,
-    updateElement,
-    setCanvasState,
-    setSelection,
-    recordAction,
-    undo,
-    redo,
-    applyZoom,
-    commitTextEdit,
-  ]);
+  }, [setCanvasStateSync, setCurrEleSync]);
 
   const onWheel = useCallback(
     (e: React.WheelEvent) => {
