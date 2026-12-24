@@ -24,7 +24,7 @@ export const getElementBounds = (el: DrawingElement) => {
   const offsetX = el.dimensions.offsetX || 0;
   const offsetY = el.dimensions.offsetY || 0;
 
-  if (el.type === "line" && el.x1 !== undefined && el.y1 !== undefined && el.x2 !== undefined && el.y2 !== undefined) {
+  if ((el.type === "line" || el.type === "arrow") && el.x1 !== undefined && el.y1 !== undefined && el.x2 !== undefined && el.y2 !== undefined) {
     const x1 = el.x1 + offsetX;
     const y1 = el.y1 + offsetY;
     const x2 = el.x2 + offsetX;
@@ -42,6 +42,30 @@ export const getElementBounds = (el: DrawingElement) => {
     y: el.dimensions.y + offsetY,
     w: el.dimensions.w,
     h: el.dimensions.h,
+  };
+};
+
+export const getElementCenter = (el: DrawingElement): Point => {
+  const b = getElementBounds(el);
+  return {
+    x: b.x + b.w / 2,
+    y: b.y + b.h / 2,
+  };
+};
+
+export const rotatePointAround = (
+  point: Point,
+  center: Point,
+  angle: number
+): Point => {
+  if (!angle) return point;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const dx = point.x - center.x;
+  const dy = point.y - center.y;
+  return {
+    x: center.x + dx * cos - dy * sin,
+    y: center.y + dx * sin + dy * cos,
   };
 };
 
@@ -126,16 +150,20 @@ const distanceToSegment = (p: Point, a: Point, b: Point): number => {
   return Math.hypot(p.x - projX, p.y - projY);
 };
 
-export const isPointInElement = (point: Point, el: DrawingElement, tolerance = 6): boolean => {
+export const isPointInElement = (rawPoint: Point, el: DrawingElement, tolerance = 6): boolean => {
   if (!el || el.type === "eraser") {
     return false;
   }
+
+  const point = el.rotation
+    ? rotatePointAround(rawPoint, getElementCenter(el), -el.rotation)
+    : rawPoint;
 
   const offsetX = el.dimensions.offsetX || 0;
   const offsetY = el.dimensions.offsetY || 0;
   const strokePad = Math.max(tolerance, (el.options?.lineWidth || 2) / 2 + 4);
 
-  if (el.type === "line" && el.x1 !== undefined && el.y1 !== undefined && el.x2 !== undefined && el.y2 !== undefined) {
+  if ((el.type === "line" || el.type === "arrow") && el.x1 !== undefined && el.y1 !== undefined && el.x2 !== undefined && el.y2 !== undefined) {
     const a = { x: el.x1 + offsetX, y: el.y1 + offsetY };
     const b = { x: el.x2 + offsetX, y: el.y2 + offsetY };
     return distanceToSegment(point, a, b) <= strokePad;
@@ -158,7 +186,17 @@ export const isPointInElement = (point: Point, el: DrawingElement, tolerance = 6
 
   const { x, y, w, h } = getElementBounds(el);
 
+  const hasFill = Boolean(el.options?.fillColor && el.options.fillColor !== "transparent");
+
   if (el.type === "rectangle") {
+    if (hasFill) {
+      return (
+        point.x >= x - tolerance &&
+        point.x <= x + w + tolerance &&
+        point.y >= y - tolerance &&
+        point.y <= y + h + tolerance
+      );
+    }
     const topLeft = { x, y };
     const topRight = { x: x + w, y };
     const bottomLeft = { x, y: y + h };
@@ -184,6 +222,9 @@ export const isPointInElement = (point: Point, el: DrawingElement, tolerance = 6
     const outerNorm = (dx / outerRx) ** 2 + (dy / outerRy) ** 2;
     if (outerNorm > 1) {
       return false;
+    }
+    if (hasFill) {
+      return true;
     }
 
     const innerRx = rx - strokePad;
@@ -266,7 +307,7 @@ export const resizeElement = (
   const offsetX = original.dimensions.offsetX || 0;
   const offsetY = original.dimensions.offsetY || 0;
 
-  if (original.type === "line" && original.x1 !== undefined && original.y1 !== undefined && original.x2 !== undefined && original.y2 !== undefined) {
+  if ((original.type === "line" || original.type === "arrow") && original.x1 !== undefined && original.y1 !== undefined && original.x2 !== undefined && original.y2 !== undefined) {
     let x1 = original.x1 + offsetX;
     let y1 = original.y1 + offsetY;
     let x2 = original.x2 + offsetX;
@@ -472,7 +513,7 @@ export const resizeGroupElements = (
     const oy = el.dimensions.offsetY || 0;
 
     if (
-      el.type === "line" &&
+      (el.type === "line" || el.type === "arrow") &&
       el.x1 !== undefined &&
       el.y1 !== undefined &&
       el.x2 !== undefined &&
@@ -530,6 +571,29 @@ export const resizeGroupElements = (
         h: eh,
         offsetX: 0,
         offsetY: 0,
+      },
+    };
+  });
+};
+
+export const rotateGroupElements = (
+  originals: DrawingElement[],
+  groupCenter: Point,
+  deltaAngle: number
+): DrawingElement[] => {
+  return originals.map((el) => {
+    const elCenter = getElementCenter(el);
+    const nextCenter = rotatePointAround(elCenter, groupCenter, deltaAngle);
+    const dx = nextCenter.x - elCenter.x;
+    const dy = nextCenter.y - elCenter.y;
+
+    return {
+      ...el,
+      rotation: (el.rotation || 0) + deltaAngle,
+      dimensions: {
+        ...el.dimensions,
+        offsetX: (el.dimensions.offsetX || 0) + dx,
+        offsetY: (el.dimensions.offsetY || 0) + dy,
       },
     };
   });
@@ -658,7 +722,7 @@ export const partiallyEraseElement = (
   }
 
   if (
-    el.type === "line" &&
+    (el.type === "line" || el.type === "arrow") &&
     el.x1 !== undefined &&
     el.y1 !== undefined &&
     el.x2 !== undefined &&

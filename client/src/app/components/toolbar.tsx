@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
 import { CanvasMode, CanvasState, LayerType } from "@/types/canvas";
 import {
+  ArrowRight,
   Circle,
   Hand,
   Minus,
@@ -53,6 +54,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
       tool === "brush" ||
       tool === "eraser" ||
       tool === "line" ||
+      tool === "arrow" ||
       tool === "rectangle" ||
       tool === "ellipse" ||
       tool === "text";
@@ -173,6 +175,15 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           onPointerDown={(e) => selectTool(e, "line", { mode: CanvasMode.None, layerType: LayerType.Line })}
         >
           <Minus className="w-5 h-5" />
+        </button>
+
+        <button
+          type="button"
+          title="Arrow (Click again for stroke & color)"
+          className={toolBtnClass(isActive("arrow", LayerType.Arrow))}
+          onPointerDown={(e) => selectTool(e, "arrow", { mode: CanvasMode.None, layerType: LayerType.Arrow })}
+        >
+          <ArrowRight className="w-5 h-5" />
         </button>
 
         <button

@@ -1,4 +1,4 @@
-import { getElementBounds, getGroupBounds } from "@/lib/utils";
+import { getElementBounds, getElementCenter, getGroupBounds, rotatePointAround } from "@/lib/utils";
 import { Point, ResizeHandle } from "@/types/canvas";
 import { DrawingElement } from "../context/drawing-context";
 
@@ -13,13 +13,33 @@ const SELECTION_COLOR = "#4f46e5";
 const HANDLE_SIZE = 8;
 const HANDLE_HIT_RADIUS = 8;
 const BOX_PADDING = 4;
+const ROTATE_HANDLE_OFFSET = 24;
+
+export const getRotateHandleAtPoint = (
+  point: Point,
+  el: DrawingElement | null | undefined
+): Point | null => {
+  if (!el) return null;
+  const center = getElementCenter(el);
+  const localPoint = el.rotation
+    ? rotatePointAround(point, center, -el.rotation)
+    : point;
+  const { x, y, w } = getElementBounds(el);
+  const handleX = x + w / 2;
+  const handleY = y - BOX_PADDING - ROTATE_HANDLE_OFFSET;
+
+  if (Math.hypot(localPoint.x - handleX, localPoint.y - handleY) <= 10) {
+    return { x: handleX, y: handleY };
+  }
+  return null;
+};
 
 export const getHandlePositions = (el: DrawingElement): HandleDescriptor[] => {
   const offsetX = el.dimensions.offsetX || 0;
   const offsetY = el.dimensions.offsetY || 0;
 
   if (
-    el.type === "line" &&
+    (el.type === "line" || el.type === "arrow") &&
     el.x1 !== undefined &&
     el.y1 !== undefined &&
     el.x2 !== undefined &&
@@ -69,11 +89,15 @@ export const getResizeHandleAtPoint = (
     return null;
   }
 
+  const localPoint = el.rotation
+    ? rotatePointAround(point, getElementCenter(el), -el.rotation)
+    : point;
+
   const handles = getHandlePositions(el);
   for (const descriptor of handles) {
     if (
-      Math.abs(point.x - descriptor.x) <= HANDLE_HIT_RADIUS &&
-      Math.abs(point.y - descriptor.y) <= HANDLE_HIT_RADIUS
+      Math.abs(localPoint.x - descriptor.x) <= HANDLE_HIT_RADIUS &&
+      Math.abs(localPoint.y - descriptor.y) <= HANDLE_HIT_RADIUS
     ) {
       return descriptor;
     }
@@ -105,6 +129,18 @@ export const getGroupHandlePositions = (bounds: {
     { handle: "sw", x: left, y: bottom, cursor: "nesw-resize" },
     { handle: "w", x: left, y: midY, cursor: "ew-resize" },
   ];
+};
+
+export const getGroupRotateHandleAtPoint = (
+  point: Point,
+  bounds: { x: number; y: number; w: number; h: number }
+): Point | null => {
+  const handleX = bounds.x + bounds.w / 2;
+  const handleY = bounds.y - BOX_PADDING - ROTATE_HANDLE_OFFSET;
+  if (Math.hypot(point.x - handleX, point.y - handleY) <= 10) {
+    return { x: handleX, y: handleY };
+  }
+  return null;
 };
 
 export const getGroupResizeHandleAtPoint = (
@@ -154,6 +190,22 @@ export const drawGroupSelectionOverlay = (
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.roundRect(left, top, width, height, 6);
+  ctx.stroke();
+
+  // Group rotation stem + handle above top-center
+  const rotX = left + width / 2;
+  const rotY = top - ROTATE_HANDLE_OFFSET;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(rotX, top);
+  ctx.lineTo(rotX, rotY + 5);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.lineWidth = 1.75;
   ctx.stroke();
 
   const half = HANDLE_SIZE / 2;
@@ -219,10 +271,17 @@ export const drawSelectionOverlay = (
 
   const handles = getHandlePositions(el);
   const { x, y, w, h } = getElementBounds(el);
+  const center = getElementCenter(el);
+  const rotation = el.rotation || 0;
 
   ctx.save();
+  if (rotation) {
+    ctx.translate(center.x, center.y);
+    ctx.rotate(rotation);
+    ctx.translate(-center.x, -center.y);
+  }
 
-  if (el.type === "line" && handles.length === 2) {
+  if ((el.type === "line" || el.type === "arrow") && handles.length === 2) {
     ctx.strokeStyle = SELECTION_COLOR;
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
@@ -241,6 +300,24 @@ export const drawSelectionOverlay = (
       ctx.strokeStyle = SELECTION_COLOR;
       ctx.stroke();
     }
+
+    // Rotation handle above line bounds
+    const rotX = x + w / 2;
+    const rotTop = y - BOX_PADDING;
+    const rotY = rotTop - ROTATE_HANDLE_OFFSET;
+    ctx.strokeStyle = SELECTION_COLOR;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(rotX, rotTop);
+    ctx.lineTo(rotX, rotY + 5);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 1.75;
+    ctx.stroke();
   } else {
     const left = x - BOX_PADDING;
     const top = y - BOX_PADDING;
@@ -251,6 +328,22 @@ export const drawSelectionOverlay = (
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.roundRect(left, top, width, height, 6);
+    ctx.stroke();
+
+    // Rotation stem + handle above top-center
+    const rotX = left + width / 2;
+    const rotY = top - ROTATE_HANDLE_OFFSET;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(rotX, top);
+    ctx.lineTo(rotX, rotY + 5);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 1.75;
     ctx.stroke();
 
     const half = HANDLE_SIZE / 2;
@@ -264,8 +357,11 @@ export const drawSelectionOverlay = (
       ctx.stroke();
     }
 
-    // Dimension badge below selection box
-    const label = `${Math.round(w)} × ${Math.round(h)}`;
+    // Dimension + angle badge below selection box
+    const deg = Math.round(((rotation * 180) / Math.PI + 360) % 360);
+    const label = rotation
+      ? `${Math.round(w)} × ${Math.round(h)} · ${deg}°`
+      : `${Math.round(w)} × ${Math.round(h)}`;
     ctx.font = "500 11px ui-sans-serif, system-ui, sans-serif";
     const textMetrics = ctx.measureText(label);
     const pillW = textMetrics.width + 12;
@@ -304,7 +400,7 @@ export const drawDeletePreviewOverlay = (
   ctx.fillStyle = "rgba(239, 68, 68, 0.1)";
 
   if (
-    el.type === "line" &&
+    (el.type === "line" || el.type === "arrow") &&
     el.x1 !== undefined &&
     el.y1 !== undefined &&
     el.x2 !== undefined &&

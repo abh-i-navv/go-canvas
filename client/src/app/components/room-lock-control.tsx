@@ -157,7 +157,7 @@ export const RoomLockControl = ({
       )}
 
       {open && (
-        <div className="absolute left-0 top-full mt-2 w-64 p-3.5 rounded-2xl bg-white/95 backdrop-blur-md border border-zinc-200/80 shadow-xl space-y-3">
+        <div className="absolute left-0 top-full mt-2 w-64 max-w-[calc(100vw-2rem)] p-3.5 rounded-2xl bg-white/95 backdrop-blur-md border border-zinc-200/80 shadow-xl space-y-3">
           <div className="space-y-1.5">
             <div className="text-xs font-medium text-zinc-700">Share board</div>
             <button
@@ -179,7 +179,7 @@ export const RoomLockControl = ({
             </button>
           </div>
 
-          {roomMeta.isHost ? (
+          {roomMeta.isHost && (
             <>
               <div className="h-px bg-zinc-100" />
 
@@ -206,7 +206,11 @@ export const RoomLockControl = ({
                   />
                 </button>
               </div>
+            </>
+          )}
 
+          {(roomMeta.isHost || !roomMeta.hasPasscode) ? (
+            <>
               <div className="h-px bg-zinc-100" />
 
               <div className="space-y-2">
@@ -215,7 +219,7 @@ export const RoomLockControl = ({
                     <KeyRound className="w-3.5 h-3.5 text-zinc-500" />
                     Room passcode
                   </span>
-                  {roomMeta.hasPasscode && (
+                  {roomMeta.isHost && roomMeta.hasPasscode && (
                     <button
                       type="button"
                       onClick={handleClearPasscode}

@@ -4,7 +4,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Slider } from "@/components/ui/slider"
-import { LucideIcon } from "lucide-react"
+import { Download, LucideIcon } from "lucide-react"
 import { useDrawingContext } from "../context/drawing-context"
 import { SliderRange, SliderThumb, SliderTrack } from "@radix-ui/react-slider"
 import { ColorPicker } from "./color-picker"
@@ -34,7 +34,7 @@ export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
       <DropdownMenuContent
         align="start"
         sideOffset={8}
-        className="w-56 p-3.5 rounded-2xl bg-white/95 backdrop-blur-md border border-zinc-200/80 shadow-lg space-y-3.5"
+        className="w-56 max-w-[calc(100vw-2rem)] p-3.5 rounded-2xl bg-white/95 backdrop-blur-md border border-zinc-200/80 shadow-lg space-y-3.5"
       >
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
@@ -69,6 +69,13 @@ export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
         <div className="h-px bg-zinc-100" />
 
         <div className="space-y-2">
+          <div className="text-xs font-medium text-zinc-500">Shape fill</div>
+          <ColorPicker type="fill" />
+        </div>
+
+        <div className="h-px bg-zinc-100" />
+
+        <div className="space-y-2">
           <div className="text-xs font-medium text-zinc-500">Canvas background</div>
           <ColorPicker type="bg" />
         </div>
@@ -93,6 +100,17 @@ export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
             />
           </button>
         </div>
+
+        <div className="h-px bg-zinc-100" />
+
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new Event("export-canvas-png"))}
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl bg-zinc-100 hover:bg-zinc-200/80 text-zinc-800 transition-colors cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Export as PNG</span>
+        </button>
       </DropdownMenuContent>
     </DropdownMenu>
   )

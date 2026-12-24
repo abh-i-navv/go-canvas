@@ -190,6 +190,16 @@ export const StrokeWidthPopover = ({
             <div className="text-xs font-medium text-zinc-500">Color</div>
             <ColorPicker type="color" />
           </div>
+
+          {(anchor.tool === "rectangle" || anchor.tool === "ellipse") && (
+            <>
+              <div className="h-px bg-zinc-100" />
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-500">Fill color</div>
+                <ColorPicker type="fill" />
+              </div>
+            </>
+          )}
         </>
       )}
     </div>

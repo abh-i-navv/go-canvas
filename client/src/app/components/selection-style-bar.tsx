@@ -1,6 +1,6 @@
 "use client"
 
-import { Copy, Trash2 } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, Ban, Copy, Trash2 } from "lucide-react";
 import { Slider } from "@/components/ui/slider";
 import { SliderRange, SliderThumb, SliderTrack } from "@radix-ui/react-slider";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import { RealtimeClient } from "@/lib/realtime-client";
 import { cn } from "@/lib/utils";
 
 const COLOR_PRESETS = ["#18181b", "#4f46e5", "#2563eb", "#059669", "#d97706", "#dc2626"];
+const FILL_PRESETS = ["rgba(79, 70, 229, 0.14)", "rgba(37, 99, 235, 0.14)", "rgba(5, 150, 105, 0.14)", "rgba(217, 119, 6, 0.16)", "rgba(220, 38, 38, 0.14)"];
 const WIDTH_PRESETS = [2, 4, 8, 12];
 const FONT_PRESETS = [24, 36, 48, 64];
 
@@ -52,6 +53,7 @@ export const SelectionStyleBar = ({
   }
 
   const currentColor = primary.options?.strokeStyle || "#000000";
+  const currentFill = primary.options?.fillColor || "transparent";
   const currentWidth = primary.options?.lineWidth || 3;
   const currentFontSize = primary.fontSize || Math.round(primary.dimensions.h) || 40;
 
@@ -101,6 +103,39 @@ export const SelectionStyleBar = ({
         strokeStyle: nextColor,
       },
     }));
+  };
+
+  const handleFillChange = (nextFill: string) => {
+    applyGroupUpdate((el) => {
+      if (el.type !== "rectangle" && el.type !== "ellipse") return el;
+      return {
+        ...el,
+        options: {
+          ...(el.options || {}),
+          fillColor: nextFill,
+        },
+      };
+    });
+  };
+
+  const handleReorder = (direction: "front" | "back") => {
+    const selectedIds = new Set(liveElements.map((el) => el.id));
+    const entries = Array.from(elements.entries());
+    const unselected = entries.filter(([id]) => !selectedIds.has(id));
+    const selected = entries.filter(([id]) => selectedIds.has(id));
+    const reordered =
+      direction === "front"
+        ? [...unselected, ...selected]
+        : [...selected, ...unselected];
+
+    const nextMap = new Map(reordered);
+    setElements(nextMap);
+    if (socket && boardId) {
+      socket.emit("reorder-board", {
+        boardId,
+        data: { order: Array.from(nextMap.keys()) },
+      });
+    }
   };
 
   const handleWidthChange = (nextWidth: number) => {
@@ -176,7 +211,12 @@ export const SelectionStyleBar = ({
       el.type === "rectangle" ||
       el.type === "ellipse" ||
       el.type === "line" ||
+      el.type === "arrow" ||
       el.type === "brush"
+  );
+
+  const showFill = liveElements.some(
+    (el) => el.type === "rectangle" || el.type === "ellipse"
   );
 
   const showFontSize =
@@ -185,22 +225,22 @@ export const SelectionStyleBar = ({
   const showColor = liveElements.some((el) => el.type !== "image");
 
   return (
-    <div className="fixed bottom-4 inset-x-0 z-20 flex justify-center pointer-events-none px-3">
+    <div className="fixed bottom-16 md:bottom-4 inset-x-0 z-20 flex justify-center pointer-events-none px-3">
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto flex items-center gap-2 px-3 py-2 max-w-full overflow-x-auto no-scrollbar bg-white/95 border border-zinc-200/90 rounded-2xl shadow-[0_6px_24px_-4px_rgba(0,0,0,0.1)]"
+        className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 px-3 py-2 max-w-[calc(100vw-1.5rem)] md:max-w-[calc(100vw-18rem)] bg-white/95 border border-zinc-200/90 rounded-2xl shadow-[0_6px_24px_-4px_rgba(0,0,0,0.1)]"
       >
         {liveElements.length > 1 && (
           <>
-            <span className="text-[11px] font-medium text-indigo-600 bg-indigo-50 px-2 py-1 rounded-lg whitespace-nowrap">
+            <span className="text-[11px] font-medium text-indigo-600 bg-indigo-50 px-2 py-1 rounded-lg whitespace-nowrap shrink-0">
               {liveElements.length} selected
             </span>
-            <div className="w-px h-5 bg-zinc-200 mx-0.5" />
+            <div className="hidden md:block w-px h-5 bg-zinc-200 mx-0.5" />
           </>
         )}
 
         {showColor && (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {COLOR_PRESETS.map((swatch) => {
               const isActive = currentColor.toLowerCase() === swatch.toLowerCase();
               return (
@@ -234,12 +274,65 @@ export const SelectionStyleBar = ({
           </div>
         )}
 
-        {showColor && (showStrokeWidth || showFontSize) && (
-          <div className="w-px h-5 bg-zinc-200 mx-0.5" />
+        {showColor && (showFill || showStrokeWidth || showFontSize) && (
+          <div className="hidden md:block w-px h-5 bg-zinc-200 mx-0.5" />
+        )}
+
+        {showFill && (
+          <>
+            <div className="flex items-center gap-1 shrink-0" title="Fill color">
+              <button
+                type="button"
+                title="No fill"
+                onClick={() => handleFillChange("transparent")}
+                className={cn(
+                  "w-5 h-5 rounded-full border flex items-center justify-center transition-colors cursor-pointer",
+                  currentFill === "transparent"
+                    ? "ring-2 ring-indigo-500 ring-offset-1 border-zinc-300 bg-white"
+                    : "border-zinc-200 bg-white hover:bg-zinc-50"
+                )}
+              >
+                <Ban className="w-3 h-3 text-zinc-400" />
+              </button>
+              {FILL_PRESETS.map((swatch) => {
+                const isActive = currentFill === swatch;
+                return (
+                  <button
+                    key={swatch}
+                    type="button"
+                    title="Fill color"
+                    onClick={() => handleFillChange(swatch)}
+                    className={cn(
+                      "w-5 h-5 rounded-full border transition-transform duration-150 hover:scale-110 cursor-pointer",
+                      isActive
+                        ? "ring-2 ring-indigo-500 ring-offset-1 border-zinc-300"
+                        : "border-zinc-200"
+                    )}
+                    style={{ backgroundColor: swatch }}
+                  />
+                );
+              })}
+              <label
+                title="Custom fill color"
+                className="w-5 h-5 rounded-full border border-dashed border-zinc-300 flex items-center justify-center cursor-pointer overflow-hidden hover:border-zinc-400"
+                style={{
+                  backgroundColor: currentFill === "transparent" ? "#ffffff" : currentFill,
+                }}
+              >
+                <input
+                  type="color"
+                  value={currentFill.startsWith("#") ? currentFill : "#4f46e5"}
+                  onChange={(e) => handleFillChange(e.target.value)}
+                  className="opacity-0 w-full h-full cursor-pointer"
+                />
+              </label>
+            </div>
+            <div className="hidden md:block w-px h-5 bg-zinc-200 mx-0.5" />
+          </>
         )}
 
         {showStrokeWidth && (
-          <div className="relative flex items-center gap-1" ref={customWidthRef}>
+          <div className="relative flex items-center gap-1 shrink-0" ref={customWidthRef}>
             {WIDTH_PRESETS.map((w) => {
               const isActive = currentWidth === w;
               return (
@@ -318,7 +411,7 @@ export const SelectionStyleBar = ({
         )}
 
         {showFontSize && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {FONT_PRESETS.map((size) => {
               const isActive = Math.abs(currentFontSize - size) <= 3;
               return (
@@ -341,7 +434,26 @@ export const SelectionStyleBar = ({
           </div>
         )}
 
-        <div className="w-px h-5 bg-zinc-200 mx-0.5" />
+        <div className="hidden md:block w-px h-5 bg-zinc-200 mx-0.5" />
+
+        <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          title="Bring to front"
+          onClick={() => handleReorder("front")}
+          className="p-1.5 rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors cursor-pointer"
+        >
+          <ArrowUpToLine className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          title="Send to back"
+          onClick={() => handleReorder("back")}
+          className="p-1.5 rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors cursor-pointer"
+        >
+          <ArrowDownToLine className="w-4 h-4" />
+        </button>
 
         <button
           type="button"
@@ -360,6 +472,7 @@ export const SelectionStyleBar = ({
         >
           <Trash2 className="w-4 h-4" />
         </button>
+        </div>
       </div>
     </div>
   );

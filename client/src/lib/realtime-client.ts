@@ -45,16 +45,37 @@ const getEventData = (payload?: EmitPayload) => {
 };
 
 export class RealtimeClient {
-  private socket: WebSocket;
+  private socket!: WebSocket;
+  private url: string;
   private listeners = new Map<string, Set<Listener>>();
   private queue: string[] = [];
+  private lastJoinMessage: string | null = null;
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private isClosed = false;
   readonly id: string;
 
   constructor(url = getSocketUrl()) {
     this.id = crypto.randomUUID();
-    this.socket = new WebSocket(url);
+    this.url = url;
+    this.connect();
+  }
+
+  private connect() {
+    if (this.isClosed) {
+      return;
+    }
+
+    this.socket = new WebSocket(this.url);
 
     this.socket.addEventListener("open", () => {
+      const wasReconnect = this.reconnectAttempt > 0;
+      this.reconnectAttempt = 0;
+
+      if (wasReconnect && this.lastJoinMessage) {
+        this.socket.send(this.lastJoinMessage);
+      }
+
       for (const message of this.queue) {
         this.socket.send(message);
       }
@@ -77,9 +98,24 @@ export class RealtimeClient {
         console.error("Failed to parse websocket message", error);
       }
     });
+
+    this.socket.addEventListener("close", () => {
+      if (this.isClosed) {
+        return;
+      }
+      const delay = Math.min(15000, 1000 * Math.pow(2, this.reconnectAttempt));
+      this.reconnectAttempt += 1;
+      this.reconnectTimer = setTimeout(() => {
+        this.connect();
+      }, delay);
+    });
   }
 
   emit(type: string, payload?: EmitPayload) {
+    if (this.isClosed) {
+      return;
+    }
+
     const boardId =
       typeof payload === "string" ? payload : String(payload?.boardId ?? "");
 
@@ -89,7 +125,11 @@ export class RealtimeClient {
       data: getEventData(payload),
     });
 
-    if (this.socket.readyState === WebSocket.OPEN) {
+    if (type === "join-room") {
+      this.lastJoinMessage = message;
+    }
+
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       this.socket.send(message);
       return;
     }
@@ -123,8 +163,14 @@ export class RealtimeClient {
   }
 
   close() {
-    this.socket.close();
+    this.isClosed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.socket?.close();
     this.listeners.clear();
     this.queue = [];
+    this.lastJoinMessage = null;
   }
 }

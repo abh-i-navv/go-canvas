@@ -6,6 +6,24 @@ import { useParams } from "next/navigation";
 import { RealtimeClient } from "@/lib/realtime-client";
 import { RoomLockControl, RoomMeta } from "../components/room-lock-control";
 
+const CURSOR_COLORS = [
+  "#6366f1",
+  "#ec4899",
+  "#10b981",
+  "#f59e0b",
+  "#3b82f6",
+  "#ef4444",
+  "#8b5cf6",
+];
+
+const getCursorColor = (id: string) => {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  }
+  return CURSOR_COLORS[Math.abs(hash) % CURSOR_COLORS.length];
+};
+
 export default function Home() {
   const { boardId } = useParams();
   const normalizedBoardId = Array.isArray(boardId) ? boardId[0] : boardId;
@@ -203,7 +221,13 @@ export default function Home() {
             }}
           >
             {socket && cursor.id !== socket.id && (
-              <MousePointer2 className="text-purple-500" />
+              <MousePointer2
+                className="w-4 h-4 drop-shadow-xs"
+                style={{
+                  color: getCursorColor(cursor.id),
+                  fill: getCursorColor(cursor.id),
+                }}
+              />
             )}
           </div>
         ))}

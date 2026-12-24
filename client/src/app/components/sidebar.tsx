@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import { CanvasMode, CanvasState, LayerType } from "@/types/canvas";
-import { Circle, Hand, Minus, MousePointer2, Square, Type, Brush, Trash2, Eraser } from "lucide-react";
+import { ArrowRight, Circle, Hand, Minus, MousePointer2, Square, Type, Brush, Trash2, Eraser } from "lucide-react";
 import { useDrawingContext } from "../context/drawing-context";
 import { PopoverAnchor, StrokeWidthPopover } from "./stroke-width-popover";
 import { RealtimeClient } from "@/lib/realtime-client";
@@ -28,6 +28,7 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
       tool === "brush" ||
       tool === "eraser" ||
       tool === "line" ||
+      tool === "arrow" ||
       tool === "rectangle" ||
       tool === "ellipse" ||
       tool === "text";
@@ -114,6 +115,15 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
         onPointerDown={(e) => selectTool(e, "line", { mode: CanvasMode.None, layerType: LayerType.Line })}
       >
         <Minus className="w-4 h-4" />
+      </button>
+
+      <button
+        type="button"
+        title="Arrow (Click again for stroke & color)"
+        className={btnClass(isActive("arrow", LayerType.Arrow))}
+        onPointerDown={(e) => selectTool(e, "arrow", { mode: CanvasMode.None, layerType: LayerType.Arrow })}
+      >
+        <ArrowRight className="w-4 h-4" />
       </button>
 
       <button

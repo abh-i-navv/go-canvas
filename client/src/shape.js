@@ -90,6 +90,64 @@ export class Shape {
       
     }
 
+    arrow(x1,y1,x2,y2,options,dimensions,id){
+      if(!this.ctx){
+        return
+      }
+      this.x1 = x1
+      this.x2 = x2
+      this.y1 = y1
+      this.y2 = y2
+
+      this.type = "arrow"
+      this.style(options)
+
+      let config = {
+        x: Math.min(x1,x2),
+        y: Math.min(y1,y2),
+        w: Math.abs(x2-x1),
+        h: Math.abs(y2-y1)
+      }
+
+      this.ctx.save()
+
+      if(dimensions && (dimensions.offsetX || dimensions.offsetY)){
+        this.ctx.translate(dimensions.offsetX,dimensions.offsetY)
+        config.x += dimensions.offsetX
+        config.y += dimensions.offsetY
+      }
+
+      this.ctx.lineCap = "round"
+      this.ctx.lineJoin = "round"
+      this.ctx.beginPath()
+      this.ctx.moveTo(x1, y1)
+      this.ctx.lineTo(x2, y2)
+
+      const len = Math.hypot(x2 - x1, y2 - y1)
+      if (len > 4) {
+        const angle = Math.atan2(y2 - y1, x2 - x1)
+        const headLen = Math.max(10, Math.min(22, len * 0.28))
+        const spread = Math.PI / 6.5
+        this.ctx.moveTo(x2, y2)
+        this.ctx.lineTo(x2 - headLen * Math.cos(angle - spread), y2 - headLen * Math.sin(angle - spread))
+        this.ctx.moveTo(x2, y2)
+        this.ctx.lineTo(x2 - headLen * Math.cos(angle + spread), y2 - headLen * Math.sin(angle + spread))
+      }
+      this.ctx.stroke()
+      this.ctx.restore()
+
+      return {
+        id: id || this.idGen(),
+        x1: this.x1,
+        y1: this.y1,
+        x2: this.x2,
+        y2: this.y2,
+        type: this.type,
+        dimensions: config,
+        options: (options ? options : this.options)
+      }
+    }
+
     rectangle(x,y,w,h,options,dimensions, id){
       if(!this.ctx || x === undefined || x === null || y === undefined || y === null){
         return;
@@ -119,6 +177,10 @@ export class Shape {
       this.ctx.lineJoin = "round"
       this.ctx.beginPath()
       this.ctx.roundRect(x, y, w, h, cornerRadius)
+      if (options?.fillColor && options.fillColor !== "transparent") {
+        this.ctx.fillStyle = options.fillColor
+        this.ctx.fill()
+      }
       this.ctx.stroke()
 
       this.ctx.restore()
@@ -164,6 +226,10 @@ export class Shape {
       this.ctx.lineJoin = "round"
       this.ctx.beginPath()
       this.ctx.ellipse((x+ (x+w))/2, (y+(y+h))/2, Math.max(0.5, Math.abs(w/2)), Math.max(0.5, Math.abs(h/2)), 0, 0,2 * Math.PI,)
+      if (options?.fillColor && options.fillColor !== "transparent") {
+        this.ctx.fillStyle = options.fillColor
+        this.ctx.fill()
+      }
       this.ctx.stroke()
 
       this.ctx.restore()
@@ -371,19 +437,35 @@ export class Shape {
       return ele
     }
 
-    draw(elements, dimmedIds){
+    draw(elements, dimmedIds, hiddenIds){
       if(!elements || elements.size <=0 ){
         return
       }
 
       elements.forEach((el, key) => {
-        if(!el){
+        if(!el || (hiddenIds && hiddenIds.has(el.id))){
               return
             }
             const isDimmed = dimmedIds && dimmedIds.has(el.id)
-            if (isDimmed) {
+            const hasRotation = Boolean(el.rotation)
+            if (isDimmed || hasRotation) {
               this.ctx.save()
-              this.ctx.globalAlpha = 0.25
+              if (isDimmed) {
+                this.ctx.globalAlpha = 0.25
+              }
+              if (hasRotation) {
+                const ox = el.dimensions?.offsetX || 0
+                const oy = el.dimensions?.offsetY || 0
+                let cx = (el.dimensions?.x || 0) + ox + (el.dimensions?.w || 0) / 2
+                let cy = (el.dimensions?.y || 0) + oy + (el.dimensions?.h || 0) / 2
+                if ((el.type === "line" || el.type === "arrow") && el.x1 !== undefined && el.x2 !== undefined) {
+                  cx = (el.x1 + el.x2) / 2 + ox
+                  cy = (el.y1 + el.y2) / 2 + oy
+                }
+                this.ctx.translate(cx, cy)
+                this.ctx.rotate(el.rotation)
+                this.ctx.translate(-cx, -cy)
+              }
             }
             try {
               const shape = el.type
@@ -395,6 +477,9 @@ export class Shape {
                 case "line":
                   const line = this.line(el.x1,el.y1,el.x2,el.y2,el.options,el.dimensions, el.id)
                   return line  
+                case "arrow":
+                  const arrow = this.arrow(el.x1,el.y1,el.x2,el.y2,el.options,el.dimensions, el.id)
+                  return arrow
                 case "ellipse":
                   const ellipse = this.ellipse(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id)
                   return ellipse
@@ -415,7 +500,7 @@ export class Shape {
                   return
               }
             } finally {
-              if (isDimmed) {
+              if (isDimmed || hasRotation) {
                 this.ctx.restore()
               }
             }

@@ -15,7 +15,8 @@ export const RenderCanvas = (
   selectedEle?: DrawingElement[] | DrawingElement,
   dimmedIds?: Set<string>,
   zoom = 1,
-  selectionNet?: { origin: Point; current: Point } | null
+  selectionNet?: { origin: Point; current: Point } | null,
+  hiddenIds?: Set<string>
 ) => {
   const ctx = canvas.getContext("2d");
   const generator = new Shape(ctx, options);
@@ -29,7 +30,7 @@ export const RenderCanvas = (
   ctx.save();
   ctx.translate(camera.x, camera.y);
   ctx.scale(zoom, zoom);
-  generator.draw(elements, dimmedIds);
+  generator.draw(elements, dimmedIds, hiddenIds);
 
   if (selectedEle) {
     const rawList = Array.isArray(selectedEle) ? selectedEle : [selectedEle];

@@ -12,15 +12,22 @@ import {
   findElementsAlongSegment,
   findElementsInRect,
   getElementBounds,
+  getElementCenter,
   getGroupBounds,
   isPointInBounds,
   partiallyEraseElement,
   pointerEventToCanvasPoint,
   resizeElement,
   resizeGroupElements,
+  rotateGroupElements,
   serializeMap,
 } from '@/lib/utils';
-import { getGroupResizeHandleAtPoint, getResizeHandleAtPoint } from './selection-box';
+import {
+  getGroupResizeHandleAtPoint,
+  getGroupRotateHandleAtPoint,
+  getResizeHandleAtPoint,
+  getRotateHandleAtPoint,
+} from './selection-box';
 import { SelectionStyleBar } from './selection-style-bar';
 import { RenderCanvas } from './render';
 import { RealtimeClient } from '@/lib/realtime-client';
@@ -50,6 +57,7 @@ export const Canvas = ({
     color,
     strokeWidth,
     backgroundColor,
+    fillColor,
     showGrid,
     eraserMode,
     recordAction,
@@ -69,6 +77,9 @@ export const Canvas = ({
   }>({ beforeMap: new Map(), addedIds: new Set() });
   const elementsRef = useRef(elements);
   elementsRef.current = elements;
+  const copiedElementsRef = useRef<DrawingElement[]>([]);
+  const editingTextBeforeRef = useRef<DrawingElement | null>(null);
+  const lastTextTapRef = useRef<{ id: string; time: number }>({ id: '', time: 0 });
   const hasHydratedLocalRef = useRef(false);
   const skipFirstSaveRef = useRef(true);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -80,6 +91,94 @@ export const Canvas = ({
       ? [selection]
       : [];
   const selectedElement = selectedElements[0];
+
+  const commitTextEdit = useCallback(
+    (overrideText?: string) => {
+      if (
+        !(
+          canvasState.mode === CanvasMode.Inserting &&
+          canvasState.layerType === LayerType.Text &&
+          currEle
+        )
+      ) {
+        return;
+      }
+
+      const trimmed = (overrideText ?? currText).trim();
+      const editingBefore = editingTextBeforeRef.current;
+      editingTextBeforeRef.current = null;
+
+      if (!trimmed) {
+        if (editingBefore) {
+          recordAction({ type: 'delete', elements: [editingBefore] });
+          if (socket && boardId) {
+            socket.emit('delete-elements', { boardId, data: { ids: [editingBefore.id] } });
+          }
+        }
+        removeElement(currEle.id);
+        setCanvasState({
+          mode: CanvasMode.None,
+          layerType: editingBefore ? LayerType.None : LayerType.Text,
+        });
+        setCurrText('');
+        setCurrEle(undefined);
+        return;
+      }
+
+      const effectiveFontSize = editingBefore?.fontSize || currEle.fontSize || 40;
+      let measuredW = Math.max(20, trimmed.length * effectiveFontSize * 0.6);
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (ctx) {
+        ctx.save();
+        ctx.font = `${effectiveFontSize}px serif`;
+        const metrics = ctx.measureText(trimmed);
+        ctx.restore();
+        if (metrics.width > 0) {
+          measuredW = Math.ceil(metrics.width);
+        }
+      }
+
+      const finalizedText: DrawingElement = {
+        ...currEle,
+        text: trimmed,
+        fontSize: effectiveFontSize,
+        dimensions: {
+          ...currEle.dimensions,
+          w: measuredW,
+          h: effectiveFontSize,
+        },
+      };
+
+      updateElement(finalizedText.id, finalizedText);
+      setSelection(undefined);
+      if (editingBefore) {
+        recordAction({ type: 'update', before: editingBefore, after: finalizedText });
+      } else {
+        recordAction({ type: 'add', elements: [finalizedText] });
+      }
+      if (socket && boardId) {
+        socket.emit('update-board', { data: finalizedText, boardId });
+      }
+      setCanvasState({
+        mode: CanvasMode.None,
+        layerType: editingBefore ? LayerType.None : LayerType.Text,
+      });
+      setCurrText('');
+      setCurrEle(undefined);
+    },
+    [
+      canvasState,
+      currEle,
+      currText,
+      socket,
+      boardId,
+      recordAction,
+      removeElement,
+      updateElement,
+      setCanvasState,
+    ]
+  );
 
   const applyZoom = useCallback(
     (nextZoomRaw: number, focalX?: number, focalY?: number) => {
@@ -146,6 +245,43 @@ export const Canvas = ({
       hasHydratedLocalRef.current = true;
     }
   }, [boardId, setElements]);
+
+  // Export board as PNG when triggered from settings menu
+  useEffect(() => {
+    const handleExportPng = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = canvas.width;
+      exportCanvas.height = canvas.height;
+      const ectx = exportCanvas.getContext('2d');
+      if (!ectx) return;
+
+      ectx.fillStyle = backgroundColor || '#ffffff';
+      ectx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+
+      ectx.save();
+      ectx.translate(camera.x, camera.y);
+      ectx.scale(zoom, zoom);
+      const gen = new Shape(ectx, {
+        lineWidth: strokeWidth,
+        strokeStyle: color,
+        lineCap: 'round',
+        lineJoin: 'round',
+      });
+      gen.draw(elementsRef.current);
+      ectx.restore();
+
+      const link = document.createElement('a');
+      link.download = `go-canvas-${Date.now()}.png`;
+      link.href = exportCanvas.toDataURL('image/png');
+      link.click();
+    };
+
+    window.addEventListener('export-canvas-png', handleExportPng);
+    return () => window.removeEventListener('export-canvas-png', handleExportPng);
+  }, [backgroundColor, camera, zoom, color, strokeWidth]);
 
   // Re-render when a remote image finishes decoding
   useEffect(() => {
@@ -258,11 +394,28 @@ export const Canvas = ({
       setCurrEle(undefined);
     };
 
+    const handleBoardReordered = (data: any) => {
+      const order: string[] = Array.isArray(data?.order) ? data.order : [];
+      if (order.length === 0) return;
+      setElements((prev: Map<string, DrawingElement>) => {
+        const next = new Map<string, DrawingElement>();
+        for (const id of order) {
+          const el = prev.get(id);
+          if (el) next.set(id, el);
+        }
+        prev.forEach((el, id) => {
+          if (!next.has(id)) next.set(id, el);
+        });
+        return next;
+      });
+    };
+
     socket.on('board-state', handleBoardState);
     socket.on('draw-data', handleDrawData);
     socket.on('update-data', handleUpdateData);
     socket.on('delete-elements', handleDeleteElements);
     socket.on('clear-board', handleClearBoard);
+    socket.on('board-reordered', handleBoardReordered);
 
     return () => {
       socket.off('board-state', handleBoardState);
@@ -270,6 +423,7 @@ export const Canvas = ({
       socket.off('update-data', handleUpdateData);
       socket.off('delete-elements', handleDeleteElements);
       socket.off('clear-board', handleClearBoard);
+      socket.off('board-reordered', handleBoardReordered);
     };
   }, [socket, boardId, addElement, updateElement, removeElements, setElements, setSelection, recordAction]);
 
@@ -281,6 +435,7 @@ export const Canvas = ({
     const options = {
       lineWidth: strokeWidth,
       strokeStyle: color,
+      fillColor,
       lineCap: 'round',
       lineJoin: 'round',
     };
@@ -295,6 +450,13 @@ export const Canvas = ({
         ? { origin: canvasState.origin, current: canvasState.current }
         : null;
 
+    const hiddenIds =
+      canvasState.mode === CanvasMode.Inserting &&
+      canvasState.layerType === LayerType.Text &&
+      currEle
+        ? new Set<string>([currEle.id])
+        : undefined;
+
     const generator = new Shape(ctx, options);
     RenderCanvas(
       canvas,
@@ -304,7 +466,8 @@ export const Canvas = ({
       selection,
       dimmedIds.size > 0 ? dimmedIds : undefined,
       zoom,
-      selectionNet
+      selectionNet,
+      hiddenIds
     );
 
     const markEraseAtSegment = (from: Point, to: Point) => {
@@ -389,6 +552,16 @@ export const Canvas = ({
       if (!e || !ctx) {
         return;
       }
+
+      if (
+        canvasState.mode === CanvasMode.Inserting &&
+        canvasState.layerType === LayerType.Text &&
+        currEle
+      ) {
+        commitTextEdit();
+        setSelection(undefined);
+        return;
+      }
       const point = pointerEventToCanvasPoint(e as unknown as React.PointerEvent, camera, zoom);
 
       if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Pan) {
@@ -406,9 +579,29 @@ export const Canvas = ({
 
       if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.None) {
         const liveSelected = selectedElements.map((el) => elements.get(el.id) ?? el);
+        const isMultiSelect = e.shiftKey || e.ctrlKey || e.metaKey;
 
-        // 1. Check resize handles on single or group selection first
+        // 1. Check rotate / resize handles on single or group selection first
         if (liveSelected.length === 1) {
+          const rotateHit = getRotateHandleAtPoint(point, liveSelected[0]);
+          if (rotateHit) {
+            const center = getElementCenter(liveSelected[0]);
+            const startAngle = Math.atan2(point.y - center.y, point.x - center.x);
+            const clone =
+              liveSelected[0].type === 'image'
+                ? liveSelected[0]
+                : structuredClone(liveSelected[0]);
+            setCurrEle(liveSelected[0]);
+            setCanvasState({
+              mode: CanvasMode.Rotating,
+              center,
+              startAngle,
+              initialRotation: liveSelected[0].rotation || 0,
+              element: clone,
+            });
+            return;
+          }
+
           const handleHit = getResizeHandleAtPoint(point, liveSelected[0]);
           if (handleHit) {
             const bounds = getElementBounds(liveSelected[0]);
@@ -433,6 +626,27 @@ export const Canvas = ({
           }
         } else if (liveSelected.length > 1) {
           const groupBounds = getGroupBounds(liveSelected);
+          if (getGroupRotateHandleAtPoint(point, groupBounds)) {
+            const center = {
+              x: groupBounds.x + groupBounds.w / 2,
+              y: groupBounds.y + groupBounds.h / 2,
+            };
+            const startAngle = Math.atan2(point.y - center.y, point.x - center.x);
+            const clones = liveSelected.map((el) =>
+              el.type === 'image' ? el : structuredClone(el)
+            );
+            setCurrEle(liveSelected[0]);
+            setCanvasState({
+              mode: CanvasMode.Rotating,
+              center,
+              startAngle,
+              initialRotation: 0,
+              element: clones[0],
+              elements: clones,
+            });
+            return;
+          }
+
           const groupHandle = getGroupResizeHandleAtPoint(point, groupBounds);
           if (groupHandle) {
             const clones = liveSelected.map((el) =>
@@ -455,8 +669,8 @@ export const Canvas = ({
             return;
           }
 
-          // Clicking inside an already-selected group without Shift starts group drag
-          if (!e.shiftKey && isPointInBounds(point, groupBounds)) {
+          // Clicking inside an already-selected group without multi-select key starts group drag
+          if (!isMultiSelect && isPointInBounds(point, groupBounds)) {
             const clones = liveSelected.map((el) =>
               el.type === 'image' ? el : structuredClone(el)
             );
@@ -475,7 +689,7 @@ export const Canvas = ({
         // 2. Otherwise check if pointer hit any element
         const hitEle = elementFinder(point, elements);
         if (!hitEle || hitEle.type === 'eraser') {
-          if (!e.shiftKey) {
+          if (!isMultiSelect) {
             setSelection(undefined);
             setCurrEle(undefined);
           }
@@ -487,13 +701,48 @@ export const Canvas = ({
           return;
         }
 
-        if (e.shiftKey) {
+        if (isMultiSelect) {
           const exists = liveSelected.some((el) => el.id === hitEle.id);
           const nextGroup = exists
             ? liveSelected.filter((el) => el.id !== hitEle.id)
             : [...liveSelected, hitEle];
           setSelection(nextGroup.length > 0 ? nextGroup : undefined);
           setCurrEle(nextGroup[0]);
+          return;
+        }
+
+        // Double-click existing text element to edit inline
+        const now = Date.now();
+        const isDoubleClickText =
+          hitEle.type === 'text' &&
+          lastTextTapRef.current.id === hitEle.id &&
+          now - lastTextTapRef.current.time < 450;
+        lastTextTapRef.current = { id: hitEle.id, time: now };
+
+        if (isDoubleClickText) {
+          const ox = hitEle.dimensions.offsetX || 0;
+          const oy = hitEle.dimensions.offsetY || 0;
+          const screenPt = {
+            x: (hitEle.dimensions.x + ox) * zoom + camera.x,
+            y: (hitEle.dimensions.y + oy) * zoom + camera.y,
+          };
+          editingTextBeforeRef.current = structuredClone(hitEle);
+          setSelection(undefined);
+          setCurrEle(hitEle);
+          setCurrText(hitEle.text || '');
+          setCanvasState({
+            mode: CanvasMode.Inserting,
+            layerType: LayerType.Text,
+            current: screenPt,
+          });
+          setTimeout(() => {
+            const el = inputRef.current;
+            if (el) {
+              el.focus();
+              const len = el.value.length;
+              el.setSelectionRange(len, len);
+            }
+          }, 0);
           return;
         }
 
@@ -525,6 +774,19 @@ export const Canvas = ({
         }
         setCurrEle(line);
         addElement(line);
+      } else if (canvasState.mode === CanvasMode.None && canvasState.layerType === LayerType.Arrow) {
+        setSelection(undefined);
+        setCanvasState({ mode: CanvasMode.Inserting, layerType: LayerType.Arrow });
+        ctx.save();
+        ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
+        const arrow: any = generator.arrow(point.x, point.y, point.x, point.y, options);
+        ctx.restore();
+        if (socket && boardId) {
+          socket.emit('draw', { boardId, data: arrow });
+        }
+        setCurrEle(arrow);
+        addElement(arrow);
       } else if (
         canvasState.mode === CanvasMode.None &&
         canvasState.layerType === LayerType.Rectangle
@@ -671,7 +933,8 @@ export const Canvas = ({
       if (canvasState.mode === CanvasMode.SelectionNet) {
         const endPt = canvasState.current || canvasState.origin;
         const hits = findElementsInRect(canvasState.origin, endPt, elements);
-        if (e.shiftKey && selectedElements.length > 0) {
+        const isMultiSelect = e.shiftKey || e.ctrlKey || e.metaKey;
+        if (isMultiSelect && selectedElements.length > 0) {
           const merged = [...selectedElements];
           for (const h of hits) {
             if (!merged.some((m) => m.id === h.id)) {
@@ -687,8 +950,16 @@ export const Canvas = ({
         return;
       }
 
-      if (canvasState.mode === CanvasMode.Resizing || canvasState.mode === CanvasMode.Translating) {
-        if (canvasState.elements && canvasState.elements.length > 1) {
+      if (
+        canvasState.mode === CanvasMode.Resizing ||
+        canvasState.mode === CanvasMode.Translating ||
+        canvasState.mode === CanvasMode.Rotating
+      ) {
+        if (
+          'elements' in canvasState &&
+          canvasState.elements &&
+          canvasState.elements.length > 1
+        ) {
           const updatedPairs: { before: DrawingElement; after: DrawingElement }[] = [];
           for (const beforeEl of canvasState.elements) {
             const afterEl = elements.get(beforeEl.id) ?? beforeEl;
@@ -725,6 +996,13 @@ export const Canvas = ({
         recordAction({ type: 'add', elements: [finalized] });
         setCurrEle(undefined);
         setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Line });
+      } else if (
+        canvasState.mode === CanvasMode.Inserting &&
+        canvasState.layerType === LayerType.Arrow
+      ) {
+        recordAction({ type: 'add', elements: [finalized] });
+        setCurrEle(undefined);
+        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Arrow });
       } else if (
         canvasState.mode === CanvasMode.Inserting &&
         canvasState.layerType === LayerType.Ellipse
@@ -796,6 +1074,10 @@ export const Canvas = ({
         if (canvasState.layerType === LayerType.None) {
           const liveSelected = selectedElements.map((el) => elements.get(el.id) ?? el);
           if (liveSelected.length === 1) {
+            if (getRotateHandleAtPoint(point, liveSelected[0])) {
+              setHoverCursor('grab');
+              return;
+            }
             const handleHit = getResizeHandleAtPoint(point, liveSelected[0]);
             if (handleHit) {
               setHoverCursor(handleHit.cursor);
@@ -803,6 +1085,10 @@ export const Canvas = ({
             }
           } else if (liveSelected.length > 1) {
             const groupBounds = getGroupBounds(liveSelected);
+            if (getGroupRotateHandleAtPoint(point, groupBounds)) {
+              setHoverCursor('grab');
+              return;
+            }
             const groupHandle = getGroupResizeHandleAtPoint(point, groupBounds);
             if (groupHandle) {
               setHoverCursor(groupHandle.cursor);
@@ -821,13 +1107,68 @@ export const Canvas = ({
         return;
       }
 
+      // Rotating mode
+      if (canvasState.mode === CanvasMode.Rotating) {
+        const currAngle = Math.atan2(
+          point.y - canvasState.center.y,
+          point.x - canvasState.center.x
+        );
+        let deltaAngle = currAngle - canvasState.startAngle;
+        if (e.shiftKey) {
+          const snap = Math.PI / 12; // 15 deg
+          deltaAngle = Math.round(deltaAngle / snap) * snap;
+        }
+
+        if (
+          'elements' in canvasState &&
+          canvasState.elements &&
+          canvasState.elements.length > 1
+        ) {
+          const rotatedGroup = rotateGroupElements(
+            canvasState.elements,
+            canvasState.center,
+            deltaAngle
+          );
+          const nextMap = new Map(elements);
+          for (const r of rotatedGroup) {
+            nextMap.set(r.id, r);
+          }
+          setElements(nextMap);
+          setSelection(rotatedGroup);
+          setCurrEle(rotatedGroup[0]);
+          if (socket && boardId) {
+            for (const r of rotatedGroup) {
+              socket.emit('update-board', { data: r, boardId });
+            }
+          }
+          return;
+        }
+
+        const nextRotation = canvasState.initialRotation + deltaAngle;
+        const rotated: DrawingElement = {
+          ...canvasState.element,
+          rotation: nextRotation,
+        };
+        setCurrEle(rotated);
+        setSelection([rotated]);
+        updateElement(rotated.id, rotated);
+        if (socket && boardId) {
+          socket.emit('update-board', { data: rotated, boardId });
+        }
+        return;
+      }
+
       // Resizing mode
       if (canvasState.mode === CanvasMode.Resizing) {
         const delta = {
           x: point.x - canvasState.origin.x,
           y: point.y - canvasState.origin.y,
         };
-        if (canvasState.elements && canvasState.elements.length > 1) {
+        if (
+          'elements' in canvasState &&
+          canvasState.elements &&
+          canvasState.elements.length > 1
+        ) {
           const origBounds = {
             x: canvasState.initialBounds.x,
             y: canvasState.initialBounds.y,
@@ -874,7 +1215,11 @@ export const Canvas = ({
       // Translating (moving) mode
       if (canvasState.mode === CanvasMode.Translating) {
         const origin = canvasState.current as Point;
-        if (canvasState.elements && canvasState.elements.length > 1) {
+        if (
+          'elements' in canvasState &&
+          canvasState.elements &&
+          canvasState.elements.length > 1
+        ) {
           const dx = point.x - origin.x;
           const dy = point.y - origin.y;
           const nextMap = new Map(elements);
@@ -957,6 +1302,39 @@ export const Canvas = ({
         updateElement(currEle.id, newLine);
         if (socket && boardId) {
           socket.emit('update-board', { data: newLine, boardId });
+        }
+      } else if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Arrow) {
+        const ox = currEle.dimensions.x;
+        const oy = currEle.dimensions.y;
+        let endX = point.x;
+        let endY = point.y;
+
+        if (e.shiftKey) {
+          const dx = point.x - ox;
+          const dy = point.y - oy;
+          const angle = Math.atan2(dy, dx);
+          const snapped = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+          const len = Math.hypot(dx, dy);
+          endX = Math.round(ox + Math.cos(snapped) * len);
+          endY = Math.round(oy + Math.sin(snapped) * len);
+        }
+
+        ctx.save();
+        ctx.translate(camera.x, camera.y);
+        ctx.scale(zoom, zoom);
+        const newArrow: any = generator.arrow(
+          ox,
+          oy,
+          endX,
+          endY,
+          currEle.options,
+          null,
+          currEle.id
+        );
+        ctx.restore();
+        updateElement(currEle.id, newArrow);
+        if (socket && boardId) {
+          socket.emit('update-board', { data: newArrow, boardId });
         }
       } else if (
         canvasState.mode === CanvasMode.Inserting &&
@@ -1080,44 +1458,19 @@ export const Canvas = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (canvasState.mode === CanvasMode.Inserting && canvasState.layerType === LayerType.Text && currEle) {
         if (e.key === 'Enter') {
-          const trimmed = currText.trim();
-          if (!trimmed) {
+          e.preventDefault();
+          commitTextEdit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          const editingBefore = editingTextBeforeRef.current;
+          editingTextBeforeRef.current = null;
+          if (!editingBefore) {
             removeElement(currEle.id);
-            setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Text });
-            setCurrText('');
-            setCurrEle(undefined);
-            return;
           }
-
-          const defaultFontSize = 40;
-          let measuredW = Math.max(20, trimmed.length * defaultFontSize * 0.6);
-          if (ctx) {
-            ctx.save();
-            ctx.font = `${defaultFontSize}px serif`;
-            const metrics = ctx.measureText(trimmed);
-            ctx.restore();
-            if (metrics.width > 0) {
-              measuredW = Math.ceil(metrics.width);
-            }
-          }
-
-          const finalizedText: DrawingElement = {
-            ...currEle,
-            text: trimmed,
-            fontSize: defaultFontSize,
-            dimensions: {
-              ...currEle.dimensions,
-              w: measuredW,
-              h: defaultFontSize,
-            },
-          };
-
-          updateElement(finalizedText.id, finalizedText);
-          recordAction({ type: 'add', elements: [finalizedText] });
-          if (socket && boardId) {
-            socket.emit('update-board', { data: finalizedText, boardId });
-          }
-          setCanvasState({ mode: CanvasMode.None, layerType: LayerType.Text });
+          setCanvasState({
+            mode: CanvasMode.None,
+            layerType: editingBefore ? LayerType.None : LayerType.Text,
+          });
           setCurrText('');
           setCurrEle(undefined);
         }
@@ -1157,6 +1510,15 @@ export const Canvas = ({
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedElements.length > 0) {
+        e.preventDefault();
+        copiedElementsRef.current = selectedElements.map((el) => {
+          const live = elements.get(el.id) ?? el;
+          return live.type === 'image' ? { ...live } : structuredClone(live);
+        });
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key === '0') {
         e.preventDefault();
         applyZoom(1);
@@ -1189,30 +1551,56 @@ export const Canvas = ({
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
         return;
       }
+
+      let hasImageInClipboard = false;
       if (event.clipboardData) {
         const items = event.clipboardData.items;
         for (const item of items) {
           if (item.type.startsWith('image/')) {
+            hasImageInClipboard = true;
             const file = item.getAsFile();
             if (file) {
               const reader = new FileReader();
               reader.onload = () => {
-                const dataUrl = reader.result;
-                if (typeof dataUrl !== 'string') return;
+                const rawDataUrl = reader.result;
+                if (typeof rawDataUrl !== 'string') return;
 
                 const image = new Image();
                 image.onload = () => {
-                  const maxDim = 600;
-                  let w = image.width;
-                  let h = image.height;
-                  if (w > maxDim) {
-                    const ratio = maxDim / w;
+                  // Compress & downscale pasted images to keep payloads small
+                  const maxEncodeDim = 1200;
+                  let encW = image.width;
+                  let encH = image.height;
+                  if (encW > maxEncodeDim || encH > maxEncodeDim) {
+                    const scale = Math.min(maxEncodeDim / encW, maxEncodeDim / encH);
+                    encW = Math.round(encW * scale);
+                    encH = Math.round(encH * scale);
+                  }
+
+                  let compressedUrl = rawDataUrl;
+                  const offscreen = document.createElement('canvas');
+                  offscreen.width = encW;
+                  offscreen.height = encH;
+                  const octx = offscreen.getContext('2d');
+                  if (octx) {
+                    octx.drawImage(image, 0, 0, encW, encH);
+                    const webp = offscreen.toDataURL('image/webp', 0.82);
+                    compressedUrl = webp.startsWith('data:image/webp')
+                      ? webp
+                      : offscreen.toDataURL('image/png');
+                  }
+
+                  const maxDisplayDim = 600;
+                  let w = encW;
+                  let h = encH;
+                  if (w > maxDisplayDim) {
+                    const ratio = maxDisplayDim / w;
                     w = Math.round(w * ratio);
                     h = Math.round(h * ratio);
                   }
                   const posX = Math.round((dimensions.width / 2 - camera.x) / zoom - w / 2);
                   const posY = Math.round((dimensions.height / 2 - camera.y) / zoom - h / 2);
-                  const newImg = generator.img(posX, posY, w, h, dataUrl);
+                  const newImg = generator.img(posX, posY, w, h, compressedUrl);
                   if (newImg) {
                     addElement(newImg);
                     recordAction({ type: 'add', elements: [newImg] });
@@ -1221,10 +1609,42 @@ export const Canvas = ({
                     }
                   }
                 };
-                image.src = dataUrl;
+                image.src = rawDataUrl;
               };
               reader.readAsDataURL(file);
             }
+          }
+        }
+      }
+
+      if (!hasImageInClipboard && copiedElementsRef.current.length > 0) {
+        const nextMap = new Map(elementsRef.current);
+        const pasted: DrawingElement[] = [];
+        for (let i = 0; i < copiedElementsRef.current.length; i++) {
+          const src = copiedElementsRef.current[i];
+          const cloned: DrawingElement =
+            src.type === 'image' ? { ...src } : structuredClone(src);
+          cloned.id =
+            String.fromCharCode(65 + Math.floor(Math.random() * 26)) +
+            Date.now() +
+            i;
+          cloned.dimensions = {
+            ...cloned.dimensions,
+            offsetX: (cloned.dimensions.offsetX || 0) + 20,
+            offsetY: (cloned.dimensions.offsetY || 0) + 20,
+          };
+          nextMap.set(cloned.id, cloned);
+          pasted.push(cloned);
+        }
+        copiedElementsRef.current = pasted.map((el) =>
+          el.type === 'image' ? { ...el } : structuredClone(el)
+        );
+        setElements(nextMap);
+        setSelection(pasted);
+        recordAction({ type: 'add', elements: pasted });
+        if (socket && boardId) {
+          for (const p of pasted) {
+            socket.emit('draw', { boardId, data: p });
           }
         }
       }
@@ -1258,6 +1678,7 @@ export const Canvas = ({
     selection,
     selectedElement,
     backgroundColor,
+    fillColor,
     eraserMode,
     isReadOnly,
     socket,
@@ -1272,6 +1693,7 @@ export const Canvas = ({
     undo,
     redo,
     applyZoom,
+    commitTextEdit,
   ]);
 
   const onWheel = useCallback(
@@ -1339,7 +1761,7 @@ export const Canvas = ({
   }, [elements, boardId]);
 
   const getCanvasCursor = () => {
-    if (canvasState.mode === CanvasMode.Panning) {
+    if (canvasState.mode === CanvasMode.Panning || canvasState.mode === CanvasMode.Rotating) {
       return 'grabbing';
     }
     const layer = 'layerType' in canvasState ? canvasState.layerType : undefined;
@@ -1357,6 +1779,7 @@ export const Canvas = ({
     }
     if (
       layer === LayerType.Line ||
+      layer === LayerType.Arrow ||
       layer === LayerType.Rectangle ||
       layer === LayerType.Ellipse
     ) {
@@ -1402,19 +1825,27 @@ export const Canvas = ({
             autoComplete="off"
             ref={inputRef}
             id="text-box"
-            className="bg-transparent w-auto fixed focus:outline-none font-serif leading-none select-text"
+            value={currText}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="bg-transparent fixed focus:outline-none font-serif leading-none select-text touch-auto cursor-text z-30"
             style={{
-              color: color,
-              fontSize: `${40 * zoom}px`,
-              height: `${44 * zoom}px`,
+              color: currEle.options?.strokeStyle || color,
+              fontSize: `${(currEle.fontSize || 40) * zoom}px`,
+              height: `${((currEle.fontSize || 40) + 8) * zoom}px`,
               top: (canvasState.current as Point).y,
               left: (canvasState.current as Point).x,
-              width: currText.length > 16 ? `${currText.length * 24 * zoom}px` : `${394 * zoom}px`,
+              minWidth: `${120 * zoom}px`,
+              width: `${Math.max(200, currText.length * ((currEle.fontSize || 40) * 0.65)) * zoom}px`,
+              userSelect: 'text',
               WebkitUserSelect: 'text',
+              touchAction: 'auto',
             }}
             onChange={(e) => {
               setCurrText(e.target.value);
             }}
+            onBlur={() => commitTextEdit()}
           />
         )}
 
@@ -1434,7 +1865,7 @@ export const Canvas = ({
       />
 
       {/* Bottom-right zoom controls */}
-      <div className="fixed bottom-4 right-3 z-20 flex items-center gap-0.5 p-1 bg-white/95 border border-zinc-200/90 rounded-xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] select-none">
+      <div className="fixed bottom-3 right-3 z-20 flex items-center gap-0.5 p-1 bg-white/95 border border-zinc-200/90 rounded-xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.08)] select-none">
         <button
           type="button"
           title="Zoom out (Ctrl+-)"

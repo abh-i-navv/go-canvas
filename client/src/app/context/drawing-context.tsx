@@ -16,6 +16,7 @@ export interface DrawingElement {
   image?: any;
   text?: string;
   fontSize?: number;
+  rotation?: number;
   dimensions: {
     x: number;
     y: number;
@@ -62,6 +63,8 @@ export interface DrawingContextType {
   setStrokeWidth: (width: number) => void;
   backgroundColor: string;
   setBackgroundColor: (color: string) => void;
+  fillColor: string;
+  setFillColor: (color: string) => void;
   showGrid: boolean;
   setShowGrid: (show: boolean) => void;
   eraserMode: EraserMode;
@@ -91,6 +94,7 @@ const DrawingProvider = ({
   const [color, setColor] = useState("#000000");
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [backgroundColor, setBackgroundColor] = useState("#ffffff");
+  const [fillColor, setFillColor] = useState("transparent");
   const [showGrid, setShowGrid] = useState(true);
   const [eraserMode, setEraserMode] = useState<EraserMode>("element");
   const [undoStack, setUndoStack] = useState<HistoryAction[]>([]);
@@ -316,6 +320,8 @@ const DrawingProvider = ({
         setStrokeWidth,
         backgroundColor,
         setBackgroundColor,
+        fillColor,
+        setFillColor,
         showGrid,
         setShowGrid,
         eraserMode,

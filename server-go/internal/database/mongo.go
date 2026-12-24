@@ -89,6 +89,13 @@ func (s *Store) SaveBoard(ctx context.Context, doc *BoardDoc) error {
 	return err
 }
 
+func (s *Store) Ping(ctx context.Context) error {
+	if s == nil || s.client == nil {
+		return errors.New("not connected")
+	}
+	return s.client.Ping(ctx, nil)
+}
+
 func (s *Store) Close(ctx context.Context) error {
 	if s == nil || s.client == nil {
 		return nil
