@@ -151,19 +151,66 @@ export class Shape {
         this.ctx.lineTo(last.x, last.y)
       }
 
+      this.ctx.stroke()
+
+      const arrowEnd = options?.arrowEnd || "arrow"
       const tail = pts[pts.length - 2]
       const tip = pts[pts.length - 1]
       const len = Math.hypot(tip.x - tail.x, tip.y - tail.y)
-      if (len > 4) {
+      if (len > 4 && arrowEnd !== "none") {
         const angle = Math.atan2(tip.y - tail.y, tip.x - tail.x)
-        const headLen = Math.max(10, Math.min(20, len * 0.35))
+        const headLen = Math.max(7, Math.min(12, len * 0.25))
         const spread = Math.PI / 6.5
-        this.ctx.moveTo(tip.x, tip.y)
-        this.ctx.lineTo(tip.x - headLen * Math.cos(angle - spread), tip.y - headLen * Math.sin(angle - spread))
-        this.ctx.moveTo(tip.x, tip.y)
-        this.ctx.lineTo(tip.x - headLen * Math.cos(angle + spread), tip.y - headLen * Math.sin(angle + spread))
+
+        if (arrowEnd === "arrow") {
+          this.ctx.beginPath()
+          this.ctx.moveTo(tip.x, tip.y)
+          this.ctx.lineTo(tip.x - headLen * Math.cos(angle - spread), tip.y - headLen * Math.sin(angle - spread))
+          this.ctx.moveTo(tip.x, tip.y)
+          this.ctx.lineTo(tip.x - headLen * Math.cos(angle + spread), tip.y - headLen * Math.sin(angle + spread))
+          this.ctx.stroke()
+        } else if (arrowEnd === "triangle") {
+          this.ctx.beginPath()
+          this.ctx.moveTo(tip.x, tip.y)
+          this.ctx.lineTo(tip.x - headLen * Math.cos(angle - spread), tip.y - headLen * Math.sin(angle - spread))
+          this.ctx.lineTo(tip.x - headLen * Math.cos(angle + spread), tip.y - headLen * Math.sin(angle + spread))
+          this.ctx.closePath()
+          this.ctx.fillStyle = this.ctx.strokeStyle
+          this.ctx.fill()
+          this.ctx.stroke()
+        } else if (arrowEnd === "diamond") {
+          const dLen = headLen * 0.55
+          const dWidth = headLen * 0.36
+          const midX = tip.x - dLen * Math.cos(angle)
+          const midY = tip.y - dLen * Math.sin(angle)
+          const backX = tip.x - 2 * dLen * Math.cos(angle)
+          const backY = tip.y - 2 * dLen * Math.sin(angle)
+          this.ctx.beginPath()
+          this.ctx.moveTo(tip.x, tip.y)
+          this.ctx.lineTo(midX - dWidth * Math.sin(angle), midY + dWidth * Math.cos(angle))
+          this.ctx.lineTo(backX, backY)
+          this.ctx.lineTo(midX + dWidth * Math.sin(angle), midY - dWidth * Math.cos(angle))
+          this.ctx.closePath()
+          this.ctx.fillStyle = this.ctx.strokeStyle
+          this.ctx.fill()
+          this.ctx.stroke()
+        } else if (arrowEnd === "circle") {
+          const r = Math.max(3, Math.min(4.5, headLen * 0.32))
+          const cx = tip.x - r * Math.cos(angle)
+          const cy = tip.y - r * Math.sin(angle)
+          this.ctx.beginPath()
+          this.ctx.arc(cx, cy, r, 0, Math.PI * 2)
+          this.ctx.fillStyle = this.ctx.strokeStyle
+          this.ctx.fill()
+          this.ctx.stroke()
+        } else if (arrowEnd === "bar") {
+          const halfBar = headLen * 0.45
+          this.ctx.beginPath()
+          this.ctx.moveTo(tip.x - halfBar * Math.sin(angle), tip.y + halfBar * Math.cos(angle))
+          this.ctx.lineTo(tip.x + halfBar * Math.sin(angle), tip.y - halfBar * Math.cos(angle))
+          this.ctx.stroke()
+        }
       }
-      this.ctx.stroke()
       this.ctx.restore()
 
       return {

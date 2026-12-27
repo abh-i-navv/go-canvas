@@ -35,6 +35,36 @@ import { SelectionStyleBar } from './selection-style-bar';
 import { RenderCanvas } from './render';
 import { RealtimeClient } from '@/lib/realtime-client';
 
+function expandWithGroupMembers(
+  items: DrawingElement[],
+  allElements: Map<string, DrawingElement>
+): DrawingElement[] {
+  const seen = new Set<string>();
+  const groupIds = new Set<string>();
+  const result: DrawingElement[] = [];
+
+  for (const item of items) {
+    if (item.groupId) {
+      groupIds.add(item.groupId);
+    }
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      result.push(allElements.get(item.id) ?? item);
+    }
+  }
+
+  if (groupIds.size > 0) {
+    for (const el of allElements.values()) {
+      if (el.groupId && groupIds.has(el.groupId) && !seen.has(el.id)) {
+        seen.add(el.id);
+        result.push(el);
+      }
+    }
+  }
+
+  return result;
+}
+
 export const Canvas = ({
   socket,
   boardId,
@@ -63,6 +93,7 @@ export const Canvas = ({
     brushWidth,
     backgroundColor,
     fillColor,
+    arrowEnd,
     showGrid,
     eraserMode,
     recordAction,
@@ -99,6 +130,7 @@ export const Canvas = ({
   const selectedElement = selectedElements[0];
 
   const isInteractingRef = useRef(false);
+  const panReturnLayerRef = useRef<LayerType | null>(null);
   const canvasStateRef = useRef(canvasState);
   const currEleRef = useRef(currEle);
   if (!isInteractingRef.current) {
@@ -119,6 +151,8 @@ export const Canvas = ({
   brushWidthRef.current = brushWidth;
   const fillColorRef = useRef(fillColor);
   fillColorRef.current = fillColor;
+  const arrowEndRef = useRef(arrowEnd);
+  arrowEndRef.current = arrowEnd;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
   const selectedElementsRef = useRef(selectedElements);
@@ -606,6 +640,7 @@ export const Canvas = ({
       lineWidth: strokeWidthRef.current,
       strokeStyle: colorRef.current,
       fillColor: fillColorRef.current,
+      arrowEnd: arrowEndRef.current,
       lineCap: 'round',
       lineJoin: 'round',
     });
@@ -721,7 +756,9 @@ export const Canvas = ({
         canvas
       );
 
-      if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Pan) {
+      if (e.button === 1 || (cs.mode === CanvasMode.None && cs.layerType === LayerType.Pan)) {
+        panReturnLayerRef.current =
+          cs.mode === CanvasMode.None ? (cs.layerType ?? LayerType.None) : LayerType.None;
         setCanvasStateSync({
           mode: CanvasMode.Panning,
           origin: { x: e.clientX, y: e.clientY },
@@ -746,7 +783,7 @@ export const Canvas = ({
         );
         const isMultiSelect = e.shiftKey || e.ctrlKey || e.metaKey;
 
-        if (liveSelected.length === 1) {
+        if (liveSelected.length === 1 && !liveSelected[0].locked) {
           const rotateHit = getRotateHandleAtPoint(point, liveSelected[0]);
           if (rotateHit) {
             const center = getElementCenter(liveSelected[0]);
@@ -790,7 +827,8 @@ export const Canvas = ({
           }
         } else if (liveSelected.length > 1) {
           const groupBounds = getGroupBounds(liveSelected);
-          if (getGroupRotateHandleAtPoint(point, groupBounds)) {
+          const groupHasLocked = liveSelected.some((el) => el.locked);
+          if (!groupHasLocked && getGroupRotateHandleAtPoint(point, groupBounds)) {
             const center = {
               x: groupBounds.x + groupBounds.w / 2,
               y: groupBounds.y + groupBounds.h / 2,
@@ -811,7 +849,9 @@ export const Canvas = ({
             return;
           }
 
-          const groupHandle = getGroupResizeHandleAtPoint(point, groupBounds);
+          const groupHandle = !groupHasLocked
+            ? getGroupResizeHandleAtPoint(point, groupBounds)
+            : null;
           if (groupHandle) {
             const clones = liveSelected.map((el) =>
               el.type === 'image' ? el : structuredClone(el)
@@ -833,7 +873,7 @@ export const Canvas = ({
             return;
           }
 
-          if (!isMultiSelect && isPointInBounds(point, groupBounds)) {
+          if (!isMultiSelect && !groupHasLocked && isPointInBounds(point, groupBounds)) {
             const clones = liveSelected.map((el) =>
               el.type === 'image' ? el : structuredClone(el)
             );
@@ -864,10 +904,14 @@ export const Canvas = ({
         }
 
         if (isMultiSelect) {
-          const exists = liveSelected.some((el) => el.id === hitEle.id);
-          const nextGroup = exists
-            ? liveSelected.filter((el) => el.id !== hitEle.id)
-            : [...liveSelected, hitEle];
+          const targetGroup = expandWithGroupMembers([hitEle], els);
+          const targetIds = new Set(targetGroup.map((el) => el.id));
+          const allInSelection = targetGroup.every((el) =>
+            liveSelected.some((sel) => sel.id === el.id)
+          );
+          const nextGroup = allInSelection
+            ? liveSelected.filter((el) => !targetIds.has(el.id))
+            : expandWithGroupMembers([...liveSelected, ...targetGroup], els);
           actionsRef.current.setSelection(nextGroup.length > 0 ? nextGroup : undefined);
           setCurrEleSync(nextGroup[0]);
           return;
@@ -885,7 +929,7 @@ export const Canvas = ({
           now - lastTextTapRef.current.time < 450;
         lastTextTapRef.current = { id: hitEle.id, time: now };
 
-        if (isDoubleClickLabel) {
+        if (isDoubleClickLabel && !hitEle.locked) {
           const ox = hitEle.dimensions.offsetX || 0;
           const oy = hitEle.dimensions.offsetY || 0;
           const screenPt =
@@ -918,6 +962,28 @@ export const Canvas = ({
           return;
         }
 
+        const selectedGroup = expandWithGroupMembers([hitEle], els);
+        if (selectedGroup.length > 1) {
+          actionsRef.current.setSelection(selectedGroup);
+          setCurrEleSync(selectedGroup[0]);
+
+          if (selectedGroup.some((el) => el.locked)) {
+            return;
+          }
+
+          const clones = selectedGroup.map((el) =>
+            el.type === 'image' ? el : structuredClone(el)
+          );
+          setCanvasStateSync({
+            mode: CanvasMode.Translating,
+            current: point,
+            id: clones[0].id,
+            element: clones[0],
+            elements: clones,
+          });
+          return;
+        }
+
         const newDimensions = {
           x: point.x - (hitEle.dimensions.offsetX || 0),
           y: point.y - (hitEle.dimensions.offsetY || 0),
@@ -925,6 +991,10 @@ export const Canvas = ({
 
         actionsRef.current.setSelection([hitEle]);
         setCurrEleSync(hitEle);
+
+        if (hitEle.locked) {
+          return;
+        }
 
         const cloneEle = hitEle.type === 'image' ? hitEle : structuredClone(hitEle);
         setCanvasStateSync({
@@ -1096,7 +1166,11 @@ export const Canvas = ({
       const bId = boardIdRef.current;
 
       if (cs.mode === CanvasMode.Panning) {
-        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Pan });
+        setCanvasStateSync({
+          mode: CanvasMode.None,
+          layerType: panReturnLayerRef.current ?? LayerType.Pan,
+        });
+        panReturnLayerRef.current = null;
         return;
       }
 
@@ -1160,16 +1234,12 @@ export const Canvas = ({
 
       if (cs.mode === CanvasMode.SelectionNet) {
         const endPt = cs.current || cs.origin;
-        const hits = findElementsInRect(cs.origin, endPt, els);
+        const rawHits = findElementsInRect(cs.origin, endPt, els);
+        const hits = expandWithGroupMembers(rawHits, els);
         const isMultiSelect = e.shiftKey || e.ctrlKey || e.metaKey;
         const prevSel = selectedElementsRef.current;
         if (isMultiSelect && prevSel.length > 0) {
-          const merged = [...prevSel];
-          for (const h of hits) {
-            if (!merged.some((m) => m.id === h.id)) {
-              merged.push(h);
-            }
-          }
+          const merged = expandWithGroupMembers([...prevSel, ...hits], els);
           actionsRef.current.setSelection(merged.length > 0 ? merged : undefined);
         } else {
           actionsRef.current.setSelection(hits.length > 0 ? hits : undefined);
@@ -1316,7 +1386,7 @@ export const Canvas = ({
           const liveSelected = selectedElementsRef.current.map(
             (el) => els.get(el.id) ?? el
           );
-          if (liveSelected.length === 1) {
+          if (liveSelected.length === 1 && !liveSelected[0].locked) {
             if (getRotateHandleAtPoint(point, liveSelected[0])) {
               setHoverCursor('grab');
               return;
@@ -1326,7 +1396,7 @@ export const Canvas = ({
               setHoverCursor(handleHit.cursor);
               return;
             }
-          } else if (liveSelected.length > 1) {
+          } else if (liveSelected.length > 1 && !liveSelected.some((el) => el.locked)) {
             const groupBounds = getGroupBounds(liveSelected);
             if (getGroupRotateHandleAtPoint(point, groupBounds)) {
               setHoverCursor('grab');
@@ -1343,7 +1413,7 @@ export const Canvas = ({
             }
           }
           const hoverEle = elementFinder(point, els);
-          setHoverCursor(hoverEle ? 'move' : 'default');
+          setHoverCursor(hoverEle && !hoverEle.locked ? 'move' : 'default');
           return;
         }
 
@@ -1945,9 +2015,68 @@ export const Canvas = ({
         return;
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementsRef.current.length > 0) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g' && selectedElementsRef.current.length > 0) {
         e.preventDefault();
         const liveTargets = selectedElementsRef.current.map((el) => els.get(el.id) ?? el);
+        if (liveTargets.some((el) => el.locked)) return;
+
+        if (e.shiftKey) {
+          // Ungroup
+          if (!liveTargets.some((el) => Boolean(el.groupId))) return;
+          const nextMap = new Map(els);
+          const updatedPairs: { before: DrawingElement; after: DrawingElement }[] = [];
+          for (const el of liveTargets) {
+            const { groupId: _removed, ...rest } = el;
+            const after = rest as DrawingElement;
+            updatedPairs.push({ before: el, after });
+            nextMap.set(after.id, after);
+          }
+          actionsRef.current.setElements(nextMap);
+          actionsRef.current.setSelection(updatedPairs.map((p) => p.after));
+          actionsRef.current.recordAction({
+            type: 'batch',
+            removed: [],
+            added: [],
+            updated: updatedPairs,
+          });
+          if (sock && bId) {
+            for (const pair of updatedPairs) {
+              sock.emit('update-board', { boardId: bId, data: pair.after });
+            }
+          }
+        } else if (liveTargets.length > 1) {
+          // Group
+          const newGroupId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const nextMap = new Map(els);
+          const updatedPairs: { before: DrawingElement; after: DrawingElement }[] = [];
+          for (const el of liveTargets) {
+            const after = { ...el, groupId: newGroupId };
+            updatedPairs.push({ before: el, after });
+            nextMap.set(after.id, after);
+          }
+          actionsRef.current.setElements(nextMap);
+          actionsRef.current.setSelection(updatedPairs.map((p) => p.after));
+          actionsRef.current.recordAction({
+            type: 'batch',
+            removed: [],
+            added: [],
+            updated: updatedPairs,
+          });
+          if (sock && bId) {
+            for (const pair of updatedPairs) {
+              sock.emit('update-board', { boardId: bId, data: pair.after });
+            }
+          }
+        }
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementsRef.current.length > 0) {
+        e.preventDefault();
+        const liveTargets = selectedElementsRef.current
+          .map((el) => els.get(el.id) ?? el)
+          .filter((el) => !el.locked);
+        if (liveTargets.length === 0) return;
         const idsToDelete = liveTargets.map((el) => el.id);
         actionsRef.current.recordAction({ type: 'delete', elements: liveTargets });
         actionsRef.current.removeElements(idsToDelete);
@@ -2042,6 +2171,7 @@ export const Canvas = ({
       if (!hasImageInClipboard && copiedElementsRef.current.length > 0) {
         const nextMap = new Map(elementsRef.current);
         const pasted: DrawingElement[] = [];
+        const groupIdMap = new Map<string, string>();
         for (let i = 0; i < copiedElementsRef.current.length; i++) {
           const src = copiedElementsRef.current[i];
           const cloned: DrawingElement =
@@ -2050,6 +2180,15 @@ export const Canvas = ({
             String.fromCharCode(65 + Math.floor(Math.random() * 26)) +
             Date.now() +
             i;
+          cloned.locked = false;
+          if (cloned.groupId) {
+            let mapped = groupIdMap.get(cloned.groupId);
+            if (!mapped) {
+              mapped = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${i}`;
+              groupIdMap.set(cloned.groupId, mapped);
+            }
+            cloned.groupId = mapped;
+          }
           cloned.dimensions = {
             ...cloned.dimensions,
             offsetX: (cloned.dimensions.offsetX || 0) + 20,
@@ -2079,8 +2218,15 @@ export const Canvas = ({
       }
     };
 
+    const preventMiddleScroll = (e: MouseEvent) => {
+      if (e.button === 1) {
+        e.preventDefault();
+      }
+    };
+
     canvas.addEventListener('touchstart', preventTouch, { passive: false });
     canvas.addEventListener('touchmove', preventTouch, { passive: false });
+    canvas.addEventListener('mousedown', preventMiddleScroll);
     canvas.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('pointerup', onPointerUp);
     document.addEventListener('pointercancel', onPointerUp);
@@ -2095,6 +2241,7 @@ export const Canvas = ({
       }
       canvas.removeEventListener('touchstart', preventTouch);
       canvas.removeEventListener('touchmove', preventTouch);
+      canvas.removeEventListener('mousedown', preventMiddleScroll);
       canvas.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('pointerup', onPointerUp);
       document.removeEventListener('pointercancel', onPointerUp);

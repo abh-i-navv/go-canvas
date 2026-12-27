@@ -1,10 +1,11 @@
 "use client"
 
-import { ArrowDownToLine, ArrowUpToLine, Ban, Copy, Trash2 } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, Ban, Copy, Group, Lock, Trash2, Ungroup, Unlock } from "lucide-react";
 import { Slider } from "@/components/ui/slider";
 import { SliderRange, SliderThumb, SliderTrack } from "@radix-ui/react-slider";
 import { useEffect, useRef, useState } from "react";
-import { DrawingElement, useDrawingContext } from "../context/drawing-context";
+import { ArrowHeadType, DrawingElement, useDrawingContext } from "../context/drawing-context";
+import { ARROW_HEAD_OPTIONS, ArrowHeadIcon } from "./stroke-width-popover";
 import { RealtimeClient } from "@/lib/realtime-client";
 import { cn } from "@/lib/utils";
 
@@ -55,7 +56,16 @@ export const SelectionStyleBar = ({
   const currentColor = primary.options?.strokeStyle || "#000000";
   const currentFill = primary.options?.fillColor || "transparent";
   const currentWidth = primary.options?.lineWidth || 2.5;
+  const currentArrowEnd: ArrowHeadType = primary.options?.arrowEnd || "arrow";
   const currentFontSize = primary.fontSize || Math.round(primary.dimensions.h) || 40;
+  const anyLocked = liveElements.some((el) => el.locked);
+  const allLocked = liveElements.every((el) => el.locked);
+  const hasGroup = liveElements.some((el) => Boolean(el.groupId));
+  const isSingleGroup =
+    liveElements.length > 1 &&
+    Boolean(primary.groupId) &&
+    liveElements.every((el) => el.groupId === primary.groupId);
+  const canGroup = liveElements.length > 1 && !isSingleGroup && !anyLocked;
 
   const applyGroupUpdate = (
     updater: (el: DrawingElement) => DrawingElement
@@ -148,6 +158,19 @@ export const SelectionStyleBar = ({
     }));
   };
 
+  const handleArrowEndChange = (nextHead: ArrowHeadType) => {
+    applyGroupUpdate((el) => {
+      if (el.type !== "arrow") return el;
+      return {
+        ...el,
+        options: {
+          ...(el.options || {}),
+          arrowEnd: nextHead,
+        },
+      };
+    });
+  };
+
   const handleFontSizeChange = (nextSize: number) => {
     applyGroupUpdate((el) => {
       if (el.type !== "text") return el;
@@ -165,9 +188,35 @@ export const SelectionStyleBar = ({
     });
   };
 
+  const handleToggleLock = () => {
+    const nextLocked = !allLocked;
+    applyGroupUpdate((el) => ({
+      ...el,
+      locked: nextLocked,
+    }));
+  };
+
+  const handleGroup = () => {
+    if (!canGroup) return;
+    const newGroupId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    applyGroupUpdate((el) => ({
+      ...el,
+      groupId: newGroupId,
+    }));
+  };
+
+  const handleUngroup = () => {
+    if (!hasGroup || anyLocked) return;
+    applyGroupUpdate((el) => {
+      const { groupId: _removed, ...rest } = el;
+      return rest as DrawingElement;
+    });
+  };
+
   const handleDuplicate = () => {
     const nextMap = new Map(elements);
     const duplicated: DrawingElement[] = [];
+    const groupIdMap = new Map<string, string>();
 
     for (let i = 0; i < liveElements.length; i++) {
       const el = liveElements[i];
@@ -177,6 +226,15 @@ export const SelectionStyleBar = ({
         String.fromCharCode(65 + Math.floor(Math.random() * 26)) +
         Date.now() +
         i;
+      cloned.locked = false;
+      if (cloned.groupId) {
+        let mapped = groupIdMap.get(cloned.groupId);
+        if (!mapped) {
+          mapped = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${i}`;
+          groupIdMap.set(cloned.groupId, mapped);
+        }
+        cloned.groupId = mapped;
+      }
       cloned.dimensions = {
         ...cloned.dimensions,
         offsetX: (cloned.dimensions.offsetX || 0) + 20,
@@ -197,8 +255,10 @@ export const SelectionStyleBar = ({
   };
 
   const handleDelete = () => {
-    const ids = liveElements.map((el) => el.id);
-    recordAction({ type: "delete", elements: liveElements });
+    const deletable = liveElements.filter((el) => !el.locked);
+    if (deletable.length === 0) return;
+    const ids = deletable.map((el) => el.id);
+    recordAction({ type: "delete", elements: deletable });
     removeElements(ids);
     setSelection(undefined);
     if (socket && boardId) {
@@ -206,24 +266,31 @@ export const SelectionStyleBar = ({
     }
   };
 
-  const showStrokeWidth = liveElements.some(
-    (el) =>
-      el.type === "rectangle" ||
-      el.type === "ellipse" ||
-      el.type === "diamond" ||
-      el.type === "line" ||
-      el.type === "arrow" ||
-      el.type === "brush"
-  );
+  const showStrokeWidth =
+    !anyLocked &&
+    liveElements.some(
+      (el) =>
+        el.type === "rectangle" ||
+        el.type === "ellipse" ||
+        el.type === "diamond" ||
+        el.type === "line" ||
+        el.type === "arrow" ||
+        el.type === "brush"
+    );
 
-  const showFill = liveElements.some(
-    (el) => el.type === "rectangle" || el.type === "ellipse" || el.type === "diamond"
-  );
+  const showFill =
+    !anyLocked &&
+    liveElements.some(
+      (el) => el.type === "rectangle" || el.type === "ellipse" || el.type === "diamond"
+    );
 
   const showFontSize =
-    liveElements.length === 1 && primary.type === "text";
+    !anyLocked && liveElements.length === 1 && primary.type === "text";
 
-  const showColor = liveElements.some((el) => el.type !== "image");
+  const showArrowEnd =
+    !anyLocked && liveElements.some((el) => el.type === "arrow");
+
+  const showColor = !anyLocked && liveElements.some((el) => el.type !== "image");
 
   return (
     <div className="fixed bottom-16 md:bottom-4 inset-x-0 z-20 flex justify-center pointer-events-none px-3">
@@ -234,7 +301,7 @@ export const SelectionStyleBar = ({
         {liveElements.length > 1 && (
           <>
             <span className="text-[11px] font-medium text-indigo-600 bg-indigo-50 px-2 py-1 rounded-lg whitespace-nowrap shrink-0">
-              {liveElements.length} selected
+              {isSingleGroup ? `Group (${liveElements.length})` : `${liveElements.length} selected`}
             </span>
             <div className="hidden md:block w-px h-5 bg-zinc-200 mx-0.5" />
           </>
@@ -275,7 +342,7 @@ export const SelectionStyleBar = ({
           </div>
         )}
 
-        {showColor && (showFill || showStrokeWidth || showFontSize) && (
+        {showColor && (showFill || showStrokeWidth || showFontSize || showArrowEnd) && (
           <div className="hidden md:block w-px h-5 bg-zinc-200 mx-0.5" />
         )}
 
@@ -435,9 +502,78 @@ export const SelectionStyleBar = ({
           </div>
         )}
 
+        {showArrowEnd && (
+          <div className="flex items-center gap-1 shrink-0">
+            {ARROW_HEAD_OPTIONS.map((opt) => {
+              const isActive = currentArrowEnd === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  title={`Arrowhead: ${opt.label}`}
+                  onClick={() => handleArrowEndChange(opt.value)}
+                  className={cn(
+                    "px-1.5 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer",
+                    isActive
+                      ? "bg-indigo-50 text-indigo-600 ring-1 ring-indigo-300"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  )}
+                >
+                  <ArrowHeadIcon type={opt.value} />
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div className="hidden md:block w-px h-5 bg-zinc-200 mx-0.5" />
 
         <div className="flex items-center gap-1 shrink-0">
+        {canGroup && (
+          <button
+            type="button"
+            title="Group (Ctrl+G)"
+            onClick={handleGroup}
+            className="p-1.5 rounded-lg text-zinc-600 hover:bg-indigo-50 hover:text-indigo-600 transition-colors cursor-pointer flex items-center gap-1 text-xs font-medium"
+          >
+            <Group className="w-4 h-4" />
+            <span className="hidden sm:inline">Group</span>
+          </button>
+        )}
+
+        {hasGroup && !anyLocked && (
+          <button
+            type="button"
+            title="Ungroup (Ctrl+Shift+G)"
+            onClick={handleUngroup}
+            className="p-1.5 rounded-lg text-indigo-600 bg-indigo-50 hover:bg-indigo-100 transition-colors cursor-pointer flex items-center gap-1 text-xs font-medium"
+          >
+            <Ungroup className="w-4 h-4" />
+            <span className="hidden sm:inline">Ungroup</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          title={allLocked ? "Unlock" : "Lock"}
+          onClick={handleToggleLock}
+          className={cn(
+            "p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-medium",
+            allLocked
+              ? "bg-amber-50 text-amber-700 ring-1 ring-amber-300 hover:bg-amber-100"
+              : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+          )}
+        >
+          {allLocked ? (
+            <>
+              <Unlock className="w-4 h-4" />
+              <span>Unlock</span>
+            </>
+          ) : (
+            <Lock className="w-4 h-4" />
+          )}
+        </button>
+
         <button
           type="button"
           title="Bring to front"
@@ -465,14 +601,16 @@ export const SelectionStyleBar = ({
           <Copy className="w-4 h-4" />
         </button>
 
-        <button
-          type="button"
-          title="Delete"
-          onClick={handleDelete}
-          className="p-1.5 rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
+        {!allLocked && (
+          <button
+            type="button"
+            title="Delete"
+            onClick={handleDelete}
+            className="p-1.5 rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        )}
         </div>
       </div>
     </div>

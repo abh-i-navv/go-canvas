@@ -167,11 +167,13 @@ export const drawGroupSelectionOverlay = (
 
   const bounds = getGroupBounds(elements);
   const handles = getGroupHandlePositions(bounds);
+  const hasLocked = elements.some((el) => el.locked);
+  const strokeColor = hasLocked ? "#d97706" : SELECTION_COLOR;
 
   ctx.save();
 
   // Subtle dashed outlines around individual group members
-  ctx.strokeStyle = "rgba(79, 70, 229, 0.35)";
+  ctx.strokeStyle = hasLocked ? "rgba(217, 119, 6, 0.45)" : "rgba(79, 70, 229, 0.35)";
   ctx.lineWidth = 1;
   ctx.setLineDash([3, 3]);
   for (const el of elements) {
@@ -186,40 +188,46 @@ export const drawGroupSelectionOverlay = (
   const width = bounds.w + BOX_PADDING * 2;
   const height = bounds.h + BOX_PADDING * 2;
 
-  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.strokeStyle = strokeColor;
   ctx.lineWidth = 1.5;
+  if (hasLocked) ctx.setLineDash([5, 4]);
   ctx.beginPath();
   ctx.roundRect(left, top, width, height, 6);
   ctx.stroke();
+  ctx.setLineDash([]);
 
-  // Group rotation stem + handle above top-center
-  const rotX = left + width / 2;
-  const rotY = top - ROTATE_HANDLE_OFFSET;
-  ctx.lineWidth = 1.25;
-  ctx.beginPath();
-  ctx.moveTo(rotX, top);
-  ctx.lineTo(rotX, rotY + 5);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
-  ctx.fillStyle = "#ffffff";
-  ctx.fill();
-  ctx.lineWidth = 1.75;
-  ctx.stroke();
-
-  const half = HANDLE_SIZE / 2;
-  for (const hnd of handles) {
-    ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = SELECTION_COLOR;
-    ctx.lineWidth = 1.5;
+  if (!hasLocked) {
+    // Group rotation stem + handle above top-center
+    const rotX = left + width / 2;
+    const rotY = top - ROTATE_HANDLE_OFFSET;
+    ctx.lineWidth = 1.25;
     ctx.beginPath();
-    ctx.roundRect(hnd.x - half, hnd.y - half, HANDLE_SIZE, HANDLE_SIZE, 2.5);
-    ctx.fill();
+    ctx.moveTo(rotX, top);
+    ctx.lineTo(rotX, rotY + 5);
     ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 1.75;
+    ctx.stroke();
+
+    const half = HANDLE_SIZE / 2;
+    for (const hnd of handles) {
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(hnd.x - half, hnd.y - half, HANDLE_SIZE, HANDLE_SIZE, 2.5);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
-  const label = `${elements.length} items · ${Math.round(bounds.w)} × ${Math.round(bounds.h)}`;
+  const label = hasLocked
+    ? `${elements.length} items · Locked`
+    : `${elements.length} items · ${Math.round(bounds.w)} × ${Math.round(bounds.h)}`;
   ctx.font = "500 11px ui-sans-serif, system-ui, sans-serif";
   const textMetrics = ctx.measureText(label);
   const pillW = textMetrics.width + 12;
@@ -227,7 +235,7 @@ export const drawGroupSelectionOverlay = (
   const pillX = left + width / 2 - pillW / 2;
   const pillY = top + height + 10;
 
-  ctx.fillStyle = SELECTION_COLOR;
+  ctx.fillStyle = strokeColor;
   ctx.beginPath();
   ctx.roundRect(pillX, pillY, pillW, pillH, 5);
   ctx.fill();
@@ -273,6 +281,8 @@ export const drawSelectionOverlay = (
   const { x, y, w, h } = getElementBounds(el);
   const center = getElementCenter(el);
   const rotation = el.rotation || 0;
+  const isLocked = Boolean(el.locked);
+  const strokeColor = isLocked ? "#d97706" : SELECTION_COLOR;
 
   ctx.save();
   if (rotation) {
@@ -282,7 +292,7 @@ export const drawSelectionOverlay = (
   }
 
   if ((el.type === "line" || el.type === "arrow") && handles.length === 2) {
-    ctx.strokeStyle = SELECTION_COLOR;
+    ctx.strokeStyle = strokeColor;
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
@@ -291,77 +301,86 @@ export const drawSelectionOverlay = (
     ctx.stroke();
     ctx.setLineDash([]);
 
-    for (const hnd of handles) {
+    if (!isLocked) {
+      for (const hnd of handles) {
+        ctx.beginPath();
+        ctx.arc(hnd.x, hnd.y, 5, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = strokeColor;
+        ctx.stroke();
+      }
+
+      // Rotation handle above line bounds
+      const rotX = x + w / 2;
+      const rotTop = y - BOX_PADDING;
+      const rotY = rotTop - ROTATE_HANDLE_OFFSET;
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
-      ctx.arc(hnd.x, hnd.y, 5, 0, Math.PI * 2);
+      ctx.moveTo(rotX, rotTop);
+      ctx.lineTo(rotX, rotY + 5);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
       ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = SELECTION_COLOR;
+      ctx.lineWidth = 1.75;
       ctx.stroke();
     }
-
-    // Rotation handle above line bounds
-    const rotX = x + w / 2;
-    const rotTop = y - BOX_PADDING;
-    const rotY = rotTop - ROTATE_HANDLE_OFFSET;
-    ctx.strokeStyle = SELECTION_COLOR;
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(rotX, rotTop);
-    ctx.lineTo(rotX, rotY + 5);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
-    ctx.lineWidth = 1.75;
-    ctx.stroke();
   } else {
     const left = x - BOX_PADDING;
     const top = y - BOX_PADDING;
     const width = w + BOX_PADDING * 2;
     const height = h + BOX_PADDING * 2;
 
-    ctx.strokeStyle = SELECTION_COLOR;
+    ctx.strokeStyle = strokeColor;
     ctx.lineWidth = 1.5;
+    if (isLocked) ctx.setLineDash([5, 4]);
     ctx.beginPath();
     ctx.roundRect(left, top, width, height, 6);
     ctx.stroke();
+    ctx.setLineDash([]);
 
-    // Rotation stem + handle above top-center
-    const rotX = left + width / 2;
-    const rotY = top - ROTATE_HANDLE_OFFSET;
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(rotX, top);
-    ctx.lineTo(rotX, rotY + 5);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
-    ctx.lineWidth = 1.75;
-    ctx.stroke();
-
-    const half = HANDLE_SIZE / 2;
-    for (const hnd of handles) {
-      ctx.fillStyle = "#ffffff";
-      ctx.strokeStyle = SELECTION_COLOR;
-      ctx.lineWidth = 1.5;
+    if (!isLocked) {
+      // Rotation stem + handle above top-center
+      const rotX = left + width / 2;
+      const rotY = top - ROTATE_HANDLE_OFFSET;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
-      ctx.roundRect(hnd.x - half, hnd.y - half, HANDLE_SIZE, HANDLE_SIZE, 2.5);
-      ctx.fill();
+      ctx.moveTo(rotX, top);
+      ctx.lineTo(rotX, rotY + 5);
       ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.lineWidth = 1.75;
+      ctx.stroke();
+
+      const half = HANDLE_SIZE / 2;
+      for (const hnd of handles) {
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(hnd.x - half, hnd.y - half, HANDLE_SIZE, HANDLE_SIZE, 2.5);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
-    // Dimension + angle badge below selection box
+    // Dimension + angle/lock badge below selection box
     const deg = Math.round(((rotation * 180) / Math.PI + 360) % 360);
-    const label = rotation
+    let label = rotation
       ? `${Math.round(w)} × ${Math.round(h)} · ${deg}°`
       : `${Math.round(w)} × ${Math.round(h)}`;
+    if (isLocked) {
+      label += " · Locked";
+    }
     ctx.font = "500 11px ui-sans-serif, system-ui, sans-serif";
     const textMetrics = ctx.measureText(label);
     const pillW = textMetrics.width + 12;
@@ -369,7 +388,7 @@ export const drawSelectionOverlay = (
     const pillX = left + width / 2 - pillW / 2;
     const pillY = top + height + 10;
 
-    ctx.fillStyle = SELECTION_COLOR;
+    ctx.fillStyle = strokeColor;
     ctx.beginPath();
     ctx.roundRect(pillX, pillY, pillW, pillH, 5);
     ctx.fill();

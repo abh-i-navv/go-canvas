@@ -342,7 +342,7 @@ export const findElementsAlongSegment = (
 
     for (let i = entries.length - 1; i >= 0; i--) {
       const [, el] = entries[i];
-      if (isPointInElement(sample, el, tolerance)) {
+      if (!el.locked && isPointInElement(sample, el, tolerance)) {
         if (!hitMap.has(el.id)) {
           hitMap.set(el.id, el);
         }
@@ -693,7 +693,7 @@ export const partiallyEraseElement = (
   to: Point,
   radius: number
 ): PartialEraseResult => {
-  if (!el || el.type === "eraser") {
+  if (!el || el.type === "eraser" || el.locked) {
     return { action: "keep" };
   }
 

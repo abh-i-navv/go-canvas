@@ -3,11 +3,31 @@
 import { Slider } from "@/components/ui/slider";
 import { SliderRange, SliderThumb, SliderTrack } from "@radix-ui/react-slider";
 import { useEffect, useRef } from "react";
-import { useDrawingContext } from "../context/drawing-context";
+import { ArrowHeadType, useDrawingContext } from "../context/drawing-context";
 import { ColorPicker } from "./color-picker";
 import { cn } from "@/lib/utils";
 
 const WIDTH_PRESETS = [1, 2, 4, 8, 14];
+
+export const ARROW_HEAD_OPTIONS: { value: ArrowHeadType; label: string }[] = [
+  { value: "arrow", label: "Arrow" },
+  { value: "triangle", label: "Triangle" },
+  { value: "diamond", label: "Diamond" },
+  { value: "circle", label: "Circle" },
+  { value: "bar", label: "Bar" },
+  { value: "none", label: "None" },
+];
+
+export const ArrowHeadIcon = ({ type }: { type: ArrowHeadType }) => (
+  <svg viewBox="0 0 24 14" className="w-5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <line x1="2" y1="7" x2="18" y2="7" />
+    {type === "arrow" && <polyline points="13,2.5 19,7 13,11.5" />}
+    {type === "triangle" && <polygon points="13,2.5 20,7 13,11.5" fill="currentColor" />}
+    {type === "diamond" && <polygon points="11,7 15.5,3 20,7 15.5,11" fill="currentColor" />}
+    {type === "circle" && <circle cx="17.5" cy="7" r="3" fill="currentColor" />}
+    {type === "bar" && <line x1="19" y1="2.5" x2="19" y2="11.5" />}
+  </svg>
+);
 
 export interface PopoverAnchor {
   tool: string;
@@ -33,6 +53,8 @@ export const StrokeWidthPopover = ({
     setBrushWidth,
     eraserMode,
     setEraserMode,
+    arrowEnd,
+    setArrowEnd,
   } = useDrawingContext();
   const popoverRef = useRef<HTMLDivElement>(null);
   const isEraser = anchor.tool === "eraser";
@@ -207,6 +229,36 @@ export const StrokeWidthPopover = ({
               <div className="space-y-2">
                 <div className="text-xs font-medium text-zinc-500">Fill color</div>
                 <ColorPicker type="fill" />
+              </div>
+            </>
+          )}
+
+          {anchor.tool === "arrow" && (
+            <>
+              <div className="h-px bg-zinc-100" />
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-500">Arrowhead</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {ARROW_HEAD_OPTIONS.map((opt) => {
+                    const isActive = arrowEnd === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        title={opt.label}
+                        onClick={() => setArrowEnd(opt.value)}
+                        className={cn(
+                          "h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer",
+                          isActive
+                            ? "bg-indigo-50 text-indigo-600 ring-1 ring-indigo-300"
+                            : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                        )}
+                      >
+                        <ArrowHeadIcon type={opt.value} />
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </>
           )}

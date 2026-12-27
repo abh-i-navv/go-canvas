@@ -24,6 +24,8 @@ export interface DrawingElement {
   text?: string;
   fontSize?: number;
   rotation?: number;
+  locked?: boolean;
+  groupId?: string;
   startBinding?: ArrowBinding;
   endBinding?: ArrowBinding;
   dimensions: {
@@ -38,6 +40,8 @@ export interface DrawingElement {
 }
 
 export type EraserMode = "element" | "partial";
+
+export type ArrowHeadType = "arrow" | "triangle" | "diamond" | "circle" | "bar" | "none";
 
 export type HistoryAction =
   | { type: "add"; elements: DrawingElement[] }
@@ -80,6 +84,8 @@ export interface DrawingContextType {
   setShowGrid: (show: boolean) => void;
   eraserMode: EraserMode;
   setEraserMode: (mode: EraserMode) => void;
+  arrowEnd: ArrowHeadType;
+  setArrowEnd: (head: ArrowHeadType) => void;
   recordAction: (action: HistoryAction) => void;
   undo: (socket?: RealtimeClient, boardId?: string) => void;
   redo: (socket?: RealtimeClient, boardId?: string) => void;
@@ -109,6 +115,7 @@ const DrawingProvider = ({
   const [fillColor, setFillColor] = useState("transparent");
   const [showGrid, setShowGrid] = useState(true);
   const [eraserMode, setEraserMode] = useState<EraserMode>("element");
+  const [arrowEnd, setArrowEnd] = useState<ArrowHeadType>("arrow");
   const [undoStack, setUndoStack] = useState<HistoryAction[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryAction[]>([]);
 
@@ -340,6 +347,8 @@ const DrawingProvider = ({
         setShowGrid,
         eraserMode,
         setEraserMode,
+        arrowEnd,
+        setArrowEnd,
         recordAction,
         undo,
         redo,
