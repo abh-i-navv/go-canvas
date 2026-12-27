@@ -109,6 +109,8 @@ export const Canvas = ({
   cameraRef.current = camera;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  const dprRef = useRef(dpr);
+  dprRef.current = dpr;
   const colorRef = useRef(color);
   colorRef.current = color;
   const strokeWidthRef = useRef(strokeWidth);
@@ -711,10 +713,12 @@ export const Canvas = ({
 
       const cam = cameraRef.current;
       const z = zoomRef.current;
+      const d = dprRef.current;
       const point = pointerEventToCanvasPoint(
         e as unknown as React.PointerEvent,
         cam,
-        z
+        z,
+        canvas
       );
 
       if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Pan) {
@@ -936,6 +940,7 @@ export const Canvas = ({
         const sx = nearStart ? nearStart.point.x : point.x;
         const sy = nearStart ? nearStart.point.y : point.y;
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const line: any = generator.line(sx, sy, sx, sy, options);
@@ -955,6 +960,7 @@ export const Canvas = ({
         const sx = nearStart ? nearStart.point.x : point.x;
         const sy = nearStart ? nearStart.point.y : point.y;
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const arrow: any = generator.arrow(sx, sy, sx, sy, options);
@@ -971,6 +977,7 @@ export const Canvas = ({
         actionsRef.current.setSelection(undefined);
         setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Diamond });
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const diamond: any = generator.diamond(point.x, point.y, 0, 0, options);
@@ -984,6 +991,7 @@ export const Canvas = ({
         actionsRef.current.setSelection(undefined);
         setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Rectangle });
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const rect: any = generator.rectangle(point.x, point.y, 0, 0, options);
@@ -997,6 +1005,7 @@ export const Canvas = ({
         actionsRef.current.setSelection(undefined);
         setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Ellipse });
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const ellipse: any = generator.ellipse(point.x, point.y, 0, 0, options);
@@ -1011,6 +1020,7 @@ export const Canvas = ({
         const pt = { x: e.clientX, y: e.clientY } as Point;
         setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Text, current: pt });
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const text: any = generator.textBox(point.x, point.y, 0, 0, currTextRef.current, options);
@@ -1033,6 +1043,7 @@ export const Canvas = ({
         });
         const brushOptions = { ...options, lineWidth: brushWidthRef.current };
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const brush: any = generator.brush(point.x, point.y, 5, 5, points, brushOptions);
@@ -1248,6 +1259,7 @@ export const Canvas = ({
       const cs = canvasStateRef.current;
       const cam = cameraRef.current;
       const z = zoomRef.current;
+      const d = dprRef.current;
       const els = elementsRef.current;
       const sock = socketRef.current;
       const bId = boardIdRef.current;
@@ -1257,7 +1269,8 @@ export const Canvas = ({
       const point = pointerEventToCanvasPoint(
         e as unknown as React.PointerEvent,
         cam,
-        z
+        z,
+        canvas
       );
 
       if (cs.mode === CanvasMode.Panning) {
@@ -1626,6 +1639,7 @@ export const Canvas = ({
         }
 
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const newLine: any = generator.line(ox, oy, endX, endY, activeEl.options, null, activeEl.id);
@@ -1671,6 +1685,7 @@ export const Canvas = ({
         );
 
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const newArrow: any = generator.arrow(
@@ -1711,6 +1726,7 @@ export const Canvas = ({
         }
 
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const newDiamond: any = generator.diamond(x, y, w, h, activeEl.options, null, activeEl.id);
@@ -1738,6 +1754,7 @@ export const Canvas = ({
         }
 
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const newRect: any = generator.rectangle(x, y, w, h, activeEl.options, null, activeEl.id);
@@ -1765,6 +1782,7 @@ export const Canvas = ({
         }
 
         ctx.save();
+        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
         const newEllipse: any = generator.ellipse(x, y, w, h, activeEl.options, null, activeEl.id);
@@ -1784,7 +1802,8 @@ export const Canvas = ({
           const cp = pointerEventToCanvasPoint(
             ce as unknown as React.PointerEvent,
             cam,
-            z
+            z,
+            canvas
           );
           const last = newPts[newPts.length - 1];
           if (!last || last.x !== cp.x || last.y !== cp.y) {

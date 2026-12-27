@@ -13,10 +13,18 @@ interface Camera {
   y:number;
 }
 
-export function pointerEventToCanvasPoint(e: React.PointerEvent, camera: Camera, zoom = 1){
+export function pointerEventToCanvasPoint(
+  e: React.PointerEvent,
+  camera: Camera,
+  zoom = 1,
+  canvasEl?: HTMLCanvasElement | null
+){
+  const rect = canvasEl ? canvasEl.getBoundingClientRect() : null;
+  const clientX = rect ? e.clientX - rect.left : e.clientX;
+  const clientY = rect ? e.clientY - rect.top : e.clientY;
   return{
-    x: Math.round((e.clientX - camera.x) / zoom),
-    y: Math.round((e.clientY - camera.y) / zoom)
+    x: Math.round((clientX - camera.x) / zoom),
+    y: Math.round((clientY - camera.y) / zoom)
   }
 }
 
