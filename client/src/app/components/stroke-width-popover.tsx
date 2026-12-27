@@ -7,7 +7,7 @@ import { useDrawingContext } from "../context/drawing-context";
 import { ColorPicker } from "./color-picker";
 import { cn } from "@/lib/utils";
 
-const WIDTH_PRESETS = [2, 4, 8, 12, 18];
+const WIDTH_PRESETS = [1, 2, 4, 8, 14];
 
 export interface PopoverAnchor {
   tool: string;
@@ -26,9 +26,19 @@ export const StrokeWidthPopover = ({
   onClose,
   showStrokeWidth = true,
 }: StrokeWidthPopoverProps) => {
-  const { strokeWidth, setStrokeWidth, eraserMode, setEraserMode } = useDrawingContext();
+  const {
+    strokeWidth,
+    setStrokeWidth,
+    brushWidth,
+    setBrushWidth,
+    eraserMode,
+    setEraserMode,
+  } = useDrawingContext();
   const popoverRef = useRef<HTMLDivElement>(null);
   const isEraser = anchor.tool === "eraser";
+  const isBrush = anchor.tool === "brush";
+  const activeWidth = isBrush ? brushWidth : strokeWidth;
+  const setActiveWidth = isBrush ? setBrushWidth : setStrokeWidth;
 
   useEffect(() => {
     const handlePointerDownOutside = (e: PointerEvent) => {
@@ -131,16 +141,16 @@ export const StrokeWidthPopover = ({
                 <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
                   <span>Stroke width</span>
                   <span className="tabular-nums text-zinc-800 bg-zinc-100 px-1.5 py-0.5 rounded-md">
-                    {strokeWidth}px
+                    {activeWidth}px
                   </span>
                 </div>
 
                 <Slider
-                  value={[strokeWidth]}
-                  onValueChange={(val) => setStrokeWidth(val[0])}
+                  value={[activeWidth]}
+                  onValueChange={(val) => setActiveWidth(val[0])}
                   min={1}
                   max={24}
-                  step={1}
+                  step={0.5}
                   aria-label="Stroke Width"
                   className="relative flex items-center select-none touch-none w-full h-5"
                 >
@@ -152,12 +162,12 @@ export const StrokeWidthPopover = ({
 
                 <div className="flex items-center justify-between gap-1 pt-0.5">
                   {WIDTH_PRESETS.map((preset) => {
-                    const isActive = strokeWidth === preset;
+                    const isActive = activeWidth === preset;
                     return (
                       <button
                         key={preset}
                         type="button"
-                        onClick={() => setStrokeWidth(preset)}
+                        onClick={() => setActiveWidth(preset)}
                         title={`${preset}px`}
                         className={cn(
                           "flex-1 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer",
@@ -191,7 +201,7 @@ export const StrokeWidthPopover = ({
             <ColorPicker type="color" />
           </div>
 
-          {(anchor.tool === "rectangle" || anchor.tool === "ellipse") && (
+          {(anchor.tool === "rectangle" || anchor.tool === "ellipse" || anchor.tool === "diamond") && (
             <>
               <div className="h-px bg-zinc-100" />
               <div className="space-y-2">

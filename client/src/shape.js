@@ -90,7 +90,7 @@ export class Shape {
       
     }
 
-    arrow(x1,y1,x2,y2,options,dimensions,id){
+    arrow(x1,y1,x2,y2,options,dimensions,id,points){
       if(!this.ctx){
         return
       }
@@ -102,11 +102,20 @@ export class Shape {
       this.type = "arrow"
       this.style(options)
 
+      const pts = points && points.length >= 2 ? points : [{x: x1, y: y1}, {x: x2, y: y2}]
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x
+        if (p.y < minY) minY = p.y
+        if (p.x > maxX) maxX = p.x
+        if (p.y > maxY) maxY = p.y
+      }
+
       let config = {
-        x: Math.min(x1,x2),
-        y: Math.min(y1,y2),
-        w: Math.abs(x2-x1),
-        h: Math.abs(y2-y1)
+        x: minX,
+        y: minY,
+        w: Math.max(0, maxX - minX),
+        h: Math.max(0, maxY - minY)
       }
 
       this.ctx.save()
@@ -120,18 +129,39 @@ export class Shape {
       this.ctx.lineCap = "round"
       this.ctx.lineJoin = "round"
       this.ctx.beginPath()
-      this.ctx.moveTo(x1, y1)
-      this.ctx.lineTo(x2, y2)
+      this.ctx.moveTo(pts[0].x, pts[0].y)
 
-      const len = Math.hypot(x2 - x1, y2 - y1)
+      if (pts.length === 2) {
+        this.ctx.lineTo(pts[1].x, pts[1].y)
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const prev = pts[i - 1]
+          const curr = pts[i]
+          const next = pts[i + 1]
+          const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y)
+          const d2 = Math.hypot(next.x - curr.x, next.y - curr.y)
+          const radius = Math.min(12, d1 / 2, d2 / 2)
+          if (radius > 1) {
+            this.ctx.arcTo(curr.x, curr.y, next.x, next.y, radius)
+          } else {
+            this.ctx.lineTo(curr.x, curr.y)
+          }
+        }
+        const last = pts[pts.length - 1]
+        this.ctx.lineTo(last.x, last.y)
+      }
+
+      const tail = pts[pts.length - 2]
+      const tip = pts[pts.length - 1]
+      const len = Math.hypot(tip.x - tail.x, tip.y - tail.y)
       if (len > 4) {
-        const angle = Math.atan2(y2 - y1, x2 - x1)
-        const headLen = Math.max(10, Math.min(22, len * 0.28))
+        const angle = Math.atan2(tip.y - tail.y, tip.x - tail.x)
+        const headLen = Math.max(10, Math.min(20, len * 0.35))
         const spread = Math.PI / 6.5
-        this.ctx.moveTo(x2, y2)
-        this.ctx.lineTo(x2 - headLen * Math.cos(angle - spread), y2 - headLen * Math.sin(angle - spread))
-        this.ctx.moveTo(x2, y2)
-        this.ctx.lineTo(x2 - headLen * Math.cos(angle + spread), y2 - headLen * Math.sin(angle + spread))
+        this.ctx.moveTo(tip.x, tip.y)
+        this.ctx.lineTo(tip.x - headLen * Math.cos(angle - spread), tip.y - headLen * Math.sin(angle - spread))
+        this.ctx.moveTo(tip.x, tip.y)
+        this.ctx.lineTo(tip.x - headLen * Math.cos(angle + spread), tip.y - headLen * Math.sin(angle + spread))
       }
       this.ctx.stroke()
       this.ctx.restore()
@@ -142,13 +172,33 @@ export class Shape {
         y1: this.y1,
         x2: this.x2,
         y2: this.y2,
+        points: points && points.length >= 2 ? points : undefined,
         type: this.type,
         dimensions: config,
         options: (options ? options : this.options)
       }
     }
 
-    rectangle(x,y,w,h,options,dimensions, id){
+    drawShapeLabel(x, y, w, h, text, options){
+      if (!text || !this.ctx || Math.abs(w) < 16 || Math.abs(h) < 16) {
+        return
+      }
+      this.ctx.save()
+      this.ctx.fillStyle = options?.strokeStyle || "#18181b"
+      this.ctx.font = "500 15px ui-sans-serif, system-ui, -apple-system, sans-serif"
+      this.ctx.textAlign = "center"
+      this.ctx.textBaseline = "middle"
+      const lines = String(text).split("\n")
+      const lineHeight = 19
+      const startY = y + h / 2 - ((lines.length - 1) * lineHeight) / 2
+      const maxWidth = Math.max(20, Math.abs(w) - 16)
+      for (let i = 0; i < lines.length; i++) {
+        this.ctx.fillText(lines[i], x + w / 2, startY + i * lineHeight, maxWidth)
+      }
+      this.ctx.restore()
+    }
+
+    rectangle(x,y,w,h,options,dimensions, id, text){
       if(!this.ctx || x === undefined || x === null || y === undefined || y === null){
         return;
       }
@@ -183,11 +233,14 @@ export class Shape {
       }
       this.ctx.stroke()
 
+      this.drawShapeLabel(x, y, w, h, text, options)
+
       this.ctx.restore()
 
       const ele = {
         id: id || this.idGen(),
         type: this.type,
+        text: text || undefined,
         dimensions: config,
         options: (options ? options : this.options),
       }
@@ -195,8 +248,59 @@ export class Shape {
       return ele
     }
 
+    diamond(x,y,w,h,options,dimensions,id,text){
+      if(!this.ctx || x === undefined || x === null || y === undefined || y === null){
+        return;
+      }
+
+      let config = {
+        x: x,
+        y: y,
+        w: w,
+        h: h
+      }
+
+      this.style(options)
+      this.ctx.save()
+      if(dimensions && (dimensions.offsetX || dimensions.offsetY)){
+        this.ctx.translate(dimensions.offsetX,dimensions.offsetY)
+        config.x += dimensions.offsetX
+        config.y += dimensions.offsetY
+      }
+
+      this.type = "diamond"
+      const cx = x + w / 2
+      const cy = y + h / 2
+
+      this.ctx.lineCap = "round"
+      this.ctx.lineJoin = "round"
+      this.ctx.beginPath()
+      this.ctx.moveTo(cx, y)
+      this.ctx.lineTo(x + w, cy)
+      this.ctx.lineTo(cx, y + h)
+      this.ctx.lineTo(x, cy)
+      this.ctx.closePath()
+      if (options?.fillColor && options.fillColor !== "transparent") {
+        this.ctx.fillStyle = options.fillColor
+        this.ctx.fill()
+      }
+      this.ctx.stroke()
+
+      this.drawShapeLabel(x, y, w, h, text, options)
+
+      this.ctx.restore()
+
+      return {
+        id: id || this.idGen(),
+        type: this.type,
+        text: text || undefined,
+        dimensions: config,
+        options: (options ? options : this.options),
+      }
+    }
+
    
-    ellipse(x,y,w,h,options,dimensions,id){
+    ellipse(x,y,w,h,options,dimensions,id,text){
 
       if(!this.ctx || x === undefined || x === null || y === undefined || y === null){
         return;
@@ -232,10 +336,13 @@ export class Shape {
       }
       this.ctx.stroke()
 
+      this.drawShapeLabel(x, y, w, h, text, options)
+
       this.ctx.restore()
       const ele = {
         id: id || this.idGen(),
         type: this.type,
+        text: text || undefined,
         dimensions: config,
         options: (options ? options : this.options)
       }
@@ -480,16 +587,19 @@ export class Shape {
       
               switch(shape){
                 case "rectangle":
-                  const rect = this.rectangle(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id)
+                  const rect = this.rectangle(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id,el.text)
                   return rect
+                case "diamond":
+                  const diamond = this.diamond(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id,el.text)
+                  return diamond
                 case "line":
                   const line = this.line(el.x1,el.y1,el.x2,el.y2,el.options,el.dimensions, el.id)
                   return line  
                 case "arrow":
-                  const arrow = this.arrow(el.x1,el.y1,el.x2,el.y2,el.options,el.dimensions, el.id)
+                  const arrow = this.arrow(el.x1,el.y1,el.x2,el.y2,el.options,el.dimensions, el.id, el.points)
                   return arrow
                 case "ellipse":
-                  const ellipse = this.ellipse(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id)
+                  const ellipse = this.ellipse(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.options,el.dimensions,el.id,el.text)
                   return ellipse
                 case "text":
                   const text = this.textBox(el.dimensions.x,el.dimensions.y,el.dimensions.w,el.dimensions.h,el.text,el.options,el.dimensions,el.id,el.fontSize)

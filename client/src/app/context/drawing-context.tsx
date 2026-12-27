@@ -4,6 +4,13 @@ import { RealtimeClient } from "@/lib/realtime-client";
 import { CanvasMode, CanvasState, LayerType, Point } from "@/types/canvas";
 import { createContext, useCallback, useContext, useState } from "react";
 
+export type PortSide = "top" | "right" | "bottom" | "left";
+
+export interface ArrowBinding {
+  elementId: string;
+  port: PortSide;
+}
+
 export interface DrawingElement {
   id: string;
   type: string;
@@ -17,6 +24,8 @@ export interface DrawingElement {
   text?: string;
   fontSize?: number;
   rotation?: number;
+  startBinding?: ArrowBinding;
+  endBinding?: ArrowBinding;
   dimensions: {
     x: number;
     y: number;
@@ -61,6 +70,8 @@ export interface DrawingContextType {
   setColor: (color: string) => void;
   strokeWidth: number;
   setStrokeWidth: (width: number) => void;
+  brushWidth: number;
+  setBrushWidth: (width: number) => void;
   backgroundColor: string;
   setBackgroundColor: (color: string) => void;
   fillColor: string;
@@ -92,7 +103,8 @@ const DrawingProvider = ({
   const [selection, setSelection] = useState<DrawingElement[] | DrawingElement | undefined>([]);
   const [selectedTool, setSelectedTool] = useState("none");
   const [color, setColor] = useState("#000000");
-  const [strokeWidth, setStrokeWidth] = useState(3);
+  const [strokeWidth, setStrokeWidth] = useState(2.5);
+  const [brushWidth, setBrushWidth] = useState(2.5);
   const [backgroundColor, setBackgroundColor] = useState("#ffffff");
   const [fillColor, setFillColor] = useState("transparent");
   const [showGrid, setShowGrid] = useState(true);
@@ -318,6 +330,8 @@ const DrawingProvider = ({
         setColor,
         strokeWidth,
         setStrokeWidth,
+        brushWidth,
+        setBrushWidth,
         backgroundColor,
         setBackgroundColor,
         fillColor,

@@ -46,9 +46,9 @@ export const ContextMenu = ({ Icon }: { Icon: LucideIcon }) => {
           <Slider
             value={[strokeWidth]}
             onValueChange={handleSliderChange}
-            min={2}
+            min={1}
             max={24}
-            step={1}
+            step={0.5}
             aria-label="Stroke Width"
             className="relative flex items-center select-none touch-none w-full h-5"
           >

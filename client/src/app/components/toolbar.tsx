@@ -3,6 +3,7 @@ import { CanvasMode, CanvasState, LayerType } from "@/types/canvas";
 import {
   ArrowRight,
   Circle,
+  Diamond,
   Hand,
   Minus,
   MousePointer2,
@@ -57,6 +58,7 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
       tool === "arrow" ||
       tool === "rectangle" ||
       tool === "ellipse" ||
+      tool === "diamond" ||
       tool === "text";
 
     if (strokePopover?.tool === tool) {
@@ -202,6 +204,15 @@ export const ToolBar = ({ canvasState, setCanvasState, socket, boardId }: ToolBa
           onPointerDown={(e) => selectTool(e, "ellipse", { mode: CanvasMode.None, layerType: LayerType.Ellipse })}
         >
           <Circle className="w-5 h-5" />
+        </button>
+
+        <button
+          type="button"
+          title="Diamond / Decision (Click again for stroke & color)"
+          className={toolBtnClass(isActive("diamond", LayerType.Diamond))}
+          onPointerDown={(e) => selectTool(e, "diamond", { mode: CanvasMode.None, layerType: LayerType.Diamond })}
+        >
+          <Diamond className="w-5 h-5" />
         </button>
 
         <button

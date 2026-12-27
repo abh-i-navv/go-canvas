@@ -17,7 +17,8 @@ export enum LayerType {
     Brush,
     Eraser,
     Pan,
-    Arrow
+    Arrow,
+    Diamond
   }
 
 export enum CanvasMode {
@@ -74,7 +75,8 @@ export type CanvasState =
           | LayerType.Brush
           | LayerType.Eraser
           | LayerType.Pan
-          | LayerType.Arrow;
+          | LayerType.Arrow
+          | LayerType.Diamond;
         current? : Point
       }
     | {
@@ -103,7 +105,8 @@ export type CanvasState =
           | LayerType.Line
           | LayerType.Brush
           | LayerType.Eraser
-          | LayerType.Arrow;
+          | LayerType.Arrow
+          | LayerType.Diamond;
         current?: Point | Point[] | any;
       }
     | {

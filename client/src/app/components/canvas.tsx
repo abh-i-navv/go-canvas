@@ -7,10 +7,12 @@ import { DrawingElement, useDrawingContext } from '../context/drawing-context';
 import { CanvasMode, LayerType, Point } from '@/types/canvas';
 import { ToolBar } from './toolbar';
 import {
+  computeArrowPath,
   deserializeMap,
   elementFinder,
   findElementsAlongSegment,
   findElementsInRect,
+  findNearestPort,
   getElementBounds,
   getElementCenter,
   getGroupBounds,
@@ -21,6 +23,7 @@ import {
   resizeGroupElements,
   rotateGroupElements,
   serializeMap,
+  updateBoundArrows,
 } from '@/lib/utils';
 import {
   getGroupResizeHandleAtPoint,
@@ -43,6 +46,7 @@ export const Canvas = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
+  const [dpr, setDpr] = useState(1);
   const {
     elements,
     setElements,
@@ -56,6 +60,7 @@ export const Canvas = ({
     setSelection,
     color,
     strokeWidth,
+    brushWidth,
     backgroundColor,
     fillColor,
     showGrid,
@@ -68,6 +73,7 @@ export const Canvas = ({
   const [zoom, setZoom] = useState<number>(1);
   const [currEle, setCurrEle] = useState<DrawingElement>();
   const [eraserPreviewEle, setEraserPreviewEle] = useState<DrawingElement | null>(null);
+  const [snapPort, setSnapPort] = useState<Point | null>(null);
   const [pendingEraseIds, setPendingEraseIds] = useState<Set<string>>(() => new Set());
   const [hoverCursor, setHoverCursor] = useState<string>('default');
   const pendingEraseRef = useRef<Set<string>>(new Set());
@@ -107,6 +113,8 @@ export const Canvas = ({
   colorRef.current = color;
   const strokeWidthRef = useRef(strokeWidth);
   strokeWidthRef.current = strokeWidth;
+  const brushWidthRef = useRef(brushWidth);
+  brushWidthRef.current = brushWidth;
   const fillColorRef = useRef(fillColor);
   fillColorRef.current = fillColor;
   const selectionRef = useRef(selection);
@@ -156,6 +164,26 @@ export const Canvas = ({
       const trimmed = (overrideText ?? currText).trim();
       const editingBefore = editingTextBeforeRef.current;
       editingTextBeforeRef.current = null;
+
+      // Inline label inside a flowchart shape (rectangle, ellipse, diamond)
+      if (currEle.type !== 'text') {
+        const updatedShape: DrawingElement = {
+          ...currEle,
+          text: trimmed || undefined,
+        };
+        updateElement(updatedShape.id, updatedShape);
+        if (editingBefore) {
+          recordAction({ type: 'update', before: editingBefore, after: updatedShape });
+        }
+        if (socket && boardId) {
+          socket.emit('update-board', { data: updatedShape, boardId });
+        }
+        setSelection(undefined);
+        setCanvasState({ mode: CanvasMode.None, layerType: LayerType.None });
+        setCurrText('');
+        setCurrEle(undefined);
+        return;
+      }
 
       if (!trimmed) {
         if (editingBefore) {
@@ -302,13 +330,14 @@ export const Canvas = ({
       if (!canvas) return;
 
       const exportCanvas = document.createElement('canvas');
-      exportCanvas.width = canvas.width;
-      exportCanvas.height = canvas.height;
+      exportCanvas.width = dimensions.width * dpr;
+      exportCanvas.height = dimensions.height * dpr;
       const ectx = exportCanvas.getContext('2d');
       if (!ectx) return;
 
+      ectx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ectx.fillStyle = backgroundColor || '#ffffff';
-      ectx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+      ectx.fillRect(0, 0, dimensions.width, dimensions.height);
 
       ectx.save();
       ectx.translate(camera.x, camera.y);
@@ -330,7 +359,7 @@ export const Canvas = ({
 
     window.addEventListener('export-canvas-png', handleExportPng);
     return () => window.removeEventListener('export-canvas-png', handleExportPng);
-  }, [backgroundColor, camera, zoom, color, strokeWidth]);
+  }, [backgroundColor, camera, zoom, color, strokeWidth, dimensions, dpr]);
 
   // Re-render when a remote image finishes decoding
   useEffect(() => {
@@ -530,7 +559,8 @@ export const Canvas = ({
     const hiddenIds =
       canvasState.mode === CanvasMode.Inserting &&
       canvasState.layerType === LayerType.Text &&
-      currEle
+      currEle &&
+      currEle.type === 'text'
         ? new Set<string>([currEle.id])
         : undefined;
 
@@ -543,7 +573,8 @@ export const Canvas = ({
       dimmedIds.size > 0 ? dimmedIds : undefined,
       zoom,
       selectionNet,
-      hiddenIds
+      hiddenIds,
+      snapPort
     );
   }, [
     elements,
@@ -553,6 +584,7 @@ export const Canvas = ({
     zoom,
     currEle,
     eraserPreviewEle,
+    snapPort,
     pendingEraseIds,
     color,
     strokeWidth,
@@ -838,19 +870,30 @@ export const Canvas = ({
         }
 
         const now = Date.now();
-        const isDoubleClickText =
-          hitEle.type === 'text' &&
+        const isEditableLabelShape =
+          hitEle.type === 'text' ||
+          hitEle.type === 'rectangle' ||
+          hitEle.type === 'ellipse' ||
+          hitEle.type === 'diamond';
+        const isDoubleClickLabel =
+          isEditableLabelShape &&
           lastTextTapRef.current.id === hitEle.id &&
           now - lastTextTapRef.current.time < 450;
         lastTextTapRef.current = { id: hitEle.id, time: now };
 
-        if (isDoubleClickText) {
+        if (isDoubleClickLabel) {
           const ox = hitEle.dimensions.offsetX || 0;
           const oy = hitEle.dimensions.offsetY || 0;
-          const screenPt = {
-            x: (hitEle.dimensions.x + ox) * z + cam.x,
-            y: (hitEle.dimensions.y + oy) * z + cam.y,
-          };
+          const screenPt =
+            hitEle.type === 'text'
+              ? {
+                  x: (hitEle.dimensions.x + ox) * z + cam.x,
+                  y: (hitEle.dimensions.y + oy) * z + cam.y,
+                }
+              : {
+                  x: (hitEle.dimensions.x + ox + hitEle.dimensions.w / 2) * z + cam.x,
+                  y: (hitEle.dimensions.y + oy + hitEle.dimensions.h / 2) * z + cam.y,
+                };
           editingTextBeforeRef.current = structuredClone(hitEle);
           actionsRef.current.setSelection(undefined);
           setCurrEleSync(hitEle);
@@ -889,11 +932,17 @@ export const Canvas = ({
       } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Line) {
         actionsRef.current.setSelection(undefined);
         setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Line });
+        const nearStart = findNearestPort(point, els);
+        const sx = nearStart ? nearStart.point.x : point.x;
+        const sy = nearStart ? nearStart.point.y : point.y;
         ctx.save();
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
-        const line: any = generator.line(point.x, point.y, point.x, point.y, options);
+        const line: any = generator.line(sx, sy, sx, sy, options);
         ctx.restore();
+        if (line && nearStart) {
+          line.startBinding = { elementId: nearStart.elementId, port: nearStart.port };
+        }
         if (sock && bId) {
           sock.emit('draw', { boardId: bId, data: line });
         }
@@ -902,16 +951,35 @@ export const Canvas = ({
       } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Arrow) {
         actionsRef.current.setSelection(undefined);
         setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Arrow });
+        const nearStart = findNearestPort(point, els);
+        const sx = nearStart ? nearStart.point.x : point.x;
+        const sy = nearStart ? nearStart.point.y : point.y;
         ctx.save();
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
-        const arrow: any = generator.arrow(point.x, point.y, point.x, point.y, options);
+        const arrow: any = generator.arrow(sx, sy, sx, sy, options);
         ctx.restore();
+        if (arrow && nearStart) {
+          arrow.startBinding = { elementId: nearStart.elementId, port: nearStart.port };
+        }
         if (sock && bId) {
           sock.emit('draw', { boardId: bId, data: arrow });
         }
         setCurrEleSync(arrow);
         actionsRef.current.addElement(arrow);
+      } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Diamond) {
+        actionsRef.current.setSelection(undefined);
+        setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Diamond });
+        ctx.save();
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
+        const diamond: any = generator.diamond(point.x, point.y, 0, 0, options);
+        ctx.restore();
+        setCurrEleSync(diamond);
+        actionsRef.current.addElement(diamond);
+        if (sock && bId) {
+          sock.emit('draw', { boardId: bId, data: diamond });
+        }
       } else if (cs.mode === CanvasMode.None && cs.layerType === LayerType.Rectangle) {
         actionsRef.current.setSelection(undefined);
         setCanvasStateSync({ mode: CanvasMode.Inserting, layerType: LayerType.Rectangle });
@@ -963,10 +1031,11 @@ export const Canvas = ({
           layerType: LayerType.Brush,
           current: points,
         });
+        const brushOptions = { ...options, lineWidth: brushWidthRef.current };
         ctx.save();
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
-        const brush: any = generator.brush(point.x, point.y, 5, 5, points, options);
+        const brush: any = generator.brush(point.x, point.y, 5, 5, points, brushOptions);
         ctx.restore();
         if (brush) {
           const nextMap = new Map(els);
@@ -1104,6 +1173,7 @@ export const Canvas = ({
         cs.mode === CanvasMode.Translating ||
         cs.mode === CanvasMode.Rotating
       ) {
+        setSnapPort(null);
         if ('elements' in cs && cs.elements && cs.elements.length > 1) {
           const updatedPairs: { before: DrawingElement; after: DrawingElement }[] = [];
           for (const beforeEl of cs.elements) {
@@ -1138,11 +1208,17 @@ export const Canvas = ({
         actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
         setCurrEleSync(undefined);
         setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Rectangle });
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Diamond) {
+        actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
+        setCurrEleSync(undefined);
+        setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Diamond });
       } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Line) {
+        setSnapPort(null);
         actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
         setCurrEleSync(undefined);
         setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Line });
       } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Arrow) {
+        setSnapPort(null);
         actionsRef.current.recordAction({ type: 'add', elements: [finalized] });
         setCurrEleSync(undefined);
         setCanvasStateSync({ mode: CanvasMode.None, layerType: LayerType.Arrow });
@@ -1258,6 +1334,17 @@ export const Canvas = ({
           return;
         }
 
+        if (cs.layerType === LayerType.Arrow || cs.layerType === LayerType.Line) {
+          const near = findNearestPort(point, els);
+          setSnapPort((prev) => {
+            if (!near && !prev) return prev;
+            if (near && prev && prev.x === near.point.x && prev.y === near.point.y) return prev;
+            return near ? near.point : null;
+          });
+        } else if (snapPort) {
+          setSnapPort(null);
+        }
+
         return;
       }
 
@@ -1272,9 +1359,12 @@ export const Canvas = ({
         if ('elements' in cs && cs.elements && cs.elements.length > 1) {
           const rotatedGroup = rotateGroupElements(cs.elements, cs.center, deltaAngle);
           const nextMap = new Map(els);
+          const changedIds = new Set<string>();
           for (const r of rotatedGroup) {
             nextMap.set(r.id, r);
+            changedIds.add(r.id);
           }
+          const boundArrows = updateBoundArrows(changedIds, nextMap);
           elementsRef.current = nextMap;
           actionsRef.current.setElements(nextMap);
           actionsRef.current.setSelection(rotatedGroup);
@@ -1282,6 +1372,9 @@ export const Canvas = ({
           if (sock && bId) {
             for (const r of rotatedGroup) {
               sock.emit('update-board', { data: r, boardId: bId });
+            }
+            for (const ba of boundArrows) {
+              sock.emit('update-board', { data: ba, boardId: bId });
             }
           }
           return;
@@ -1292,11 +1385,18 @@ export const Canvas = ({
           ...cs.element,
           rotation: nextRotation,
         };
+        const nextMap = new Map(els);
+        nextMap.set(rotated.id, rotated);
+        const boundArrows = updateBoundArrows(new Set([rotated.id]), nextMap);
+        elementsRef.current = nextMap;
+        actionsRef.current.setElements(nextMap);
         setCurrEleSync(rotated);
         actionsRef.current.setSelection([rotated]);
-        actionsRef.current.updateElement(rotated.id, rotated);
         if (sock && bId) {
           sock.emit('update-board', { data: rotated, boardId: bId });
+          for (const ba of boundArrows) {
+            sock.emit('update-board', { data: ba, boardId: bId });
+          }
         }
         return;
       }
@@ -1321,9 +1421,12 @@ export const Canvas = ({
             e.shiftKey
           );
           const nextMap = new Map(els);
+          const changedIds = new Set<string>();
           for (const r of resizedGroup) {
             nextMap.set(r.id, r);
+            changedIds.add(r.id);
           }
+          const boundArrows = updateBoundArrows(changedIds, nextMap);
           elementsRef.current = nextMap;
           actionsRef.current.setElements(nextMap);
           actionsRef.current.setSelection(resizedGroup);
@@ -1332,17 +1435,103 @@ export const Canvas = ({
             for (const r of resizedGroup) {
               sock.emit('update-board', { data: r, boardId: bId });
             }
+            for (const ba of boundArrows) {
+              sock.emit('update-board', { data: ba, boardId: bId });
+            }
           }
           return;
         }
 
-        const resized = resizeElement(cs.element, cs.handle, delta, e.shiftKey);
+        let resized = resizeElement(cs.element, cs.handle, delta, e.shiftKey);
+        if (
+          (cs.element.type === 'arrow' || cs.element.type === 'line') &&
+          (cs.handle === 'line-start' || cs.handle === 'line-end')
+        ) {
+          const ox = cs.element.dimensions.offsetX || 0;
+          const oy = cs.element.dimensions.offsetY || 0;
+          const draggedPt =
+            cs.handle === 'line-start'
+              ? {
+                  x: (cs.element.x1 ?? cs.element.dimensions.x) + ox + delta.x,
+                  y: (cs.element.y1 ?? cs.element.dimensions.y) + oy + delta.y,
+                }
+              : {
+                  x: (cs.element.x2 ?? cs.element.dimensions.x + cs.element.dimensions.w) + ox + delta.x,
+                  y: (cs.element.y2 ?? cs.element.dimensions.y + cs.element.dimensions.h) + oy + delta.y,
+                };
+          const nearPort = !e.shiftKey ? findNearestPort(draggedPt, els, cs.element.id) : null;
+          setSnapPort(nearPort ? nearPort.point : null);
+
+          const x1 = cs.handle === 'line-start' && nearPort ? nearPort.point.x : (resized.x1 ?? resized.dimensions.x);
+          const y1 = cs.handle === 'line-start' && nearPort ? nearPort.point.y : (resized.y1 ?? resized.dimensions.y);
+          const x2 = cs.handle === 'line-end' && nearPort ? nearPort.point.x : (resized.x2 ?? resized.dimensions.x + resized.dimensions.w);
+          const y2 = cs.handle === 'line-end' && nearPort ? nearPort.point.y : (resized.y2 ?? resized.dimensions.y + resized.dimensions.h);
+
+          const nextStartBinding =
+            cs.handle === 'line-start'
+              ? nearPort
+                ? { elementId: nearPort.elementId, port: nearPort.port }
+                : undefined
+              : cs.element.startBinding;
+          const nextEndBinding =
+            cs.handle === 'line-end'
+              ? nearPort
+                ? { elementId: nearPort.elementId, port: nearPort.port }
+                : undefined
+              : cs.element.endBinding;
+          const routedPoints =
+            cs.element.type === 'arrow'
+              ? computeArrowPath(x1, y1, x2, y2, nextStartBinding, nextEndBinding)
+              : undefined;
+
+          let minX = Math.min(x1, x2);
+          let minY = Math.min(y1, y2);
+          let maxX = Math.max(x1, x2);
+          let maxY = Math.max(y1, y2);
+          if (routedPoints) {
+            minX = Infinity;
+            minY = Infinity;
+            maxX = -Infinity;
+            maxY = -Infinity;
+            for (const p of routedPoints) {
+              if (p.x < minX) minX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y > maxY) maxY = p.y;
+            }
+          }
+
+          resized = {
+            ...resized,
+            x1,
+            y1,
+            x2,
+            y2,
+            points: routedPoints,
+            startBinding: nextStartBinding,
+            endBinding: nextEndBinding,
+            dimensions: {
+              ...resized.dimensions,
+              x: minX,
+              y: minY,
+              w: Math.max(0, maxX - minX),
+              h: Math.max(0, maxY - minY),
+            },
+          };
+        }
+        const nextMap = new Map(els);
+        nextMap.set(resized.id, resized);
+        const boundArrows = updateBoundArrows(new Set([resized.id]), nextMap);
+        elementsRef.current = nextMap;
+        actionsRef.current.setElements(nextMap);
         setCurrEleSync(resized);
         actionsRef.current.setSelection([resized]);
-        actionsRef.current.updateElement(resized.id, resized);
 
         if (sock && bId) {
           sock.emit('update-board', { data: resized, boardId: bId });
+          for (const ba of boundArrows) {
+            sock.emit('update-board', { data: ba, boardId: bId });
+          }
         }
         return;
       }
@@ -1359,6 +1548,7 @@ export const Canvas = ({
           const dy = point.y - origin.y;
           const nextMap = new Map(els);
           const movedGroup: DrawingElement[] = [];
+          const changedIds = new Set<string>();
           for (const orig of cs.elements) {
             const moved: DrawingElement = {
               ...orig,
@@ -1370,7 +1560,9 @@ export const Canvas = ({
             };
             nextMap.set(moved.id, moved);
             movedGroup.push(moved);
+            changedIds.add(moved.id);
           }
+          const boundArrows = updateBoundArrows(changedIds, nextMap);
           elementsRef.current = nextMap;
           actionsRef.current.setElements(nextMap);
           actionsRef.current.setSelection(movedGroup);
@@ -1378,6 +1570,9 @@ export const Canvas = ({
           if (sock && bId) {
             for (const m of movedGroup) {
               sock.emit('update-board', { data: m, boardId: bId });
+            }
+            for (const ba of boundArrows) {
+              sock.emit('update-board', { data: ba, boardId: bId });
             }
           }
           return;
@@ -1395,21 +1590,30 @@ export const Canvas = ({
           },
         };
 
+        const nextMap = new Map(els);
+        nextMap.set(updated.id, updated);
+        const boundArrows = updateBoundArrows(new Set([updated.id]), nextMap);
+        elementsRef.current = nextMap;
+        actionsRef.current.setElements(nextMap);
         setCurrEleSync(updated);
         actionsRef.current.setSelection([updated]);
-        actionsRef.current.updateElement(updated.id, updated);
 
         if (sock && bId) {
           sock.emit('update-board', { data: updated, boardId: bId });
+          for (const ba of boundArrows) {
+            sock.emit('update-board', { data: ba, boardId: bId });
+          }
         }
         return;
       }
 
       if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Line) {
-        const ox = activeEl.dimensions.x;
-        const oy = activeEl.dimensions.y;
-        let endX = point.x;
-        let endY = point.y;
+        const ox = activeEl.x1 ?? activeEl.dimensions.x;
+        const oy = activeEl.y1 ?? activeEl.dimensions.y;
+        const nearEnd = !e.shiftKey ? findNearestPort(point, els, activeEl.id) : null;
+        let endX = nearEnd ? nearEnd.point.x : point.x;
+        let endY = nearEnd ? nearEnd.point.y : point.y;
+        setSnapPort(nearEnd ? nearEnd.point : null);
 
         if (e.shiftKey) {
           const dx = point.x - ox;
@@ -1426,15 +1630,23 @@ export const Canvas = ({
         ctx.scale(z, z);
         const newLine: any = generator.line(ox, oy, endX, endY, activeEl.options, null, activeEl.id);
         ctx.restore();
+        if (newLine) {
+          if (activeEl.startBinding) newLine.startBinding = activeEl.startBinding;
+          if (nearEnd) {
+            newLine.endBinding = { elementId: nearEnd.elementId, port: nearEnd.port };
+          }
+        }
         actionsRef.current.updateElement(activeEl.id, newLine);
         if (sock && bId) {
           sock.emit('update-board', { data: newLine, boardId: bId });
         }
       } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Arrow) {
-        const ox = activeEl.dimensions.x;
-        const oy = activeEl.dimensions.y;
-        let endX = point.x;
-        let endY = point.y;
+        const ox = activeEl.x1 ?? activeEl.dimensions.x;
+        const oy = activeEl.y1 ?? activeEl.dimensions.y;
+        const nearEnd = !e.shiftKey ? findNearestPort(point, els, activeEl.id) : null;
+        let endX = nearEnd ? nearEnd.point.x : point.x;
+        let endY = nearEnd ? nearEnd.point.y : point.y;
+        setSnapPort(nearEnd ? nearEnd.point : null);
 
         if (e.shiftKey) {
           const dx = point.x - ox;
@@ -1446,14 +1658,66 @@ export const Canvas = ({
           endY = Math.round(oy + Math.sin(snapped) * len);
         }
 
+        const nextEndBinding = nearEnd
+          ? { elementId: nearEnd.elementId, port: nearEnd.port }
+          : undefined;
+        const routedPoints = computeArrowPath(
+          ox,
+          oy,
+          endX,
+          endY,
+          activeEl.startBinding,
+          nextEndBinding
+        );
+
         ctx.save();
         ctx.translate(cam.x, cam.y);
         ctx.scale(z, z);
-        const newArrow: any = generator.arrow(ox, oy, endX, endY, activeEl.options, null, activeEl.id);
+        const newArrow: any = generator.arrow(
+          ox,
+          oy,
+          endX,
+          endY,
+          activeEl.options,
+          null,
+          activeEl.id,
+          routedPoints
+        );
         ctx.restore();
+        if (newArrow) {
+          if (activeEl.startBinding) newArrow.startBinding = activeEl.startBinding;
+          if (nextEndBinding) newArrow.endBinding = nextEndBinding;
+        }
         actionsRef.current.updateElement(activeEl.id, newArrow);
         if (sock && bId) {
           sock.emit('update-board', { data: newArrow, boardId: bId });
+        }
+      } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Diamond) {
+        const ox = activeEl.dimensions.x;
+        const oy = activeEl.dimensions.y;
+        const dx = point.x - ox;
+        const dy = point.y - oy;
+        let x = Math.min(ox, point.x);
+        let y = Math.min(oy, point.y);
+        let w = Math.abs(dx);
+        let h = Math.abs(dy);
+
+        if (e.shiftKey) {
+          const size = Math.max(w, h);
+          x = dx < 0 ? ox - size : ox;
+          y = dy < 0 ? oy - size : oy;
+          w = size;
+          h = size;
+        }
+
+        ctx.save();
+        ctx.translate(cam.x, cam.y);
+        ctx.scale(z, z);
+        const newDiamond: any = generator.diamond(x, y, w, h, activeEl.options, null, activeEl.id);
+        ctx.restore();
+        actionsRef.current.updateElement(activeEl.id, newDiamond);
+        if (sock && bId) {
+          sock.emit('update-board', { data: newDiamond, boardId: bId });
         }
       } else if (cs.mode === CanvasMode.Inserting && cs.layerType === LayerType.Rectangle) {
         const ox = activeEl.dimensions.x;
@@ -1840,6 +2104,7 @@ export const Canvas = ({
     if (typeof window !== 'undefined') {
       const handleResize = () => {
         setDimensions({ width: window.innerWidth, height: window.innerHeight });
+        setDpr(Math.min(3, window.devicePixelRatio || 1));
       };
 
       handleResize();
@@ -1906,7 +2171,8 @@ export const Canvas = ({
       layer === LayerType.Line ||
       layer === LayerType.Arrow ||
       layer === LayerType.Rectangle ||
-      layer === LayerType.Ellipse
+      layer === LayerType.Ellipse ||
+      layer === LayerType.Diamond
     ) {
       return 'crosshair';
     }
@@ -1954,19 +2220,37 @@ export const Canvas = ({
             onPointerDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className="bg-transparent fixed focus:outline-none font-serif leading-none select-text touch-auto cursor-text z-30"
-            style={{
-              color: currEle.options?.strokeStyle || color,
-              fontSize: `${(currEle.fontSize || 40) * zoom}px`,
-              height: `${((currEle.fontSize || 40) + 8) * zoom}px`,
-              top: (canvasState.current as Point).y,
-              left: (canvasState.current as Point).x,
-              minWidth: `${120 * zoom}px`,
-              width: `${Math.max(200, currText.length * ((currEle.fontSize || 40) * 0.65)) * zoom}px`,
-              userSelect: 'text',
-              WebkitUserSelect: 'text',
-              touchAction: 'auto',
-            }}
+            className={
+              currEle.type === 'text'
+                ? 'bg-transparent fixed focus:outline-none font-serif leading-none select-text touch-auto cursor-text z-30'
+                : 'bg-white/95 border border-indigo-300 rounded-lg px-2 py-1 fixed focus:outline-none font-sans font-medium text-center leading-tight select-text touch-auto cursor-text z-30 shadow-sm -translate-x-1/2 -translate-y-1/2'
+            }
+            style={
+              currEle.type === 'text'
+                ? {
+                    color: currEle.options?.strokeStyle || color,
+                    fontSize: `${(currEle.fontSize || 40) * zoom}px`,
+                    height: `${((currEle.fontSize || 40) + 8) * zoom}px`,
+                    top: (canvasState.current as Point).y,
+                    left: (canvasState.current as Point).x,
+                    minWidth: `${120 * zoom}px`,
+                    width: `${Math.max(200, currText.length * ((currEle.fontSize || 40) * 0.65)) * zoom}px`,
+                    userSelect: 'text',
+                    WebkitUserSelect: 'text',
+                    touchAction: 'auto',
+                  }
+                : {
+                    color: currEle.options?.strokeStyle || color,
+                    fontSize: `${15 * zoom}px`,
+                    top: (canvasState.current as Point).y,
+                    left: (canvasState.current as Point).x,
+                    minWidth: `${110 * zoom}px`,
+                    width: `${Math.max(120, Math.min(currEle.dimensions.w - 12, Math.max(120, currText.length * 9 + 24))) * zoom}px`,
+                    userSelect: 'text',
+                    WebkitUserSelect: 'text',
+                    touchAction: 'auto',
+                  }
+            }
             onChange={(e) => {
               setCurrText(e.target.value);
             }}
@@ -1977,12 +2261,14 @@ export const Canvas = ({
       <canvas
         className="touch-none select-none block"
         style={{
+          width: dimensions.width,
+          height: dimensions.height,
           cursor: getCanvasCursor(),
           WebkitUserSelect: 'none',
           WebkitTouchCallout: 'none',
         }}
-        height={dimensions.height}
-        width={dimensions.width}
+        height={Math.round(dimensions.height * dpr)}
+        width={Math.round(dimensions.width * dpr)}
         ref={canvasRef}
         onContextMenu={(e) => e.preventDefault()}
         onPointerLeave={() => setEraserPreviewEle(null)}

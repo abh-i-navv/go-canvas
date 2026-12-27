@@ -1,4 +1,4 @@
-import { DrawingElement } from "@/app/context/drawing-context";
+import { ArrowBinding, DrawingElement, PortSide } from "@/app/context/drawing-context";
 import { Point, ResizeHandle } from "@/types/canvas";
 import { type ClassValue, clsx } from "clsx"
 import getStroke from "perfect-freehand";
@@ -25,6 +25,26 @@ export const getElementBounds = (el: DrawingElement) => {
   const offsetY = el.dimensions.offsetY || 0;
 
   if ((el.type === "line" || el.type === "arrow") && el.x1 !== undefined && el.y1 !== undefined && el.x2 !== undefined && el.y2 !== undefined) {
+    if (el.type === "arrow" && el.points && el.points.length >= 2) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of el.points) {
+        const px = p.x + offsetX;
+        const py = p.y + offsetY;
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+      }
+      return {
+        x: minX,
+        y: minY,
+        w: Math.max(0, maxX - minX),
+        h: Math.max(0, maxY - minY),
+      };
+    }
     const x1 = el.x1 + offsetX;
     const y1 = el.y1 + offsetY;
     const x2 = el.x2 + offsetX;
@@ -164,6 +184,16 @@ export const isPointInElement = (rawPoint: Point, el: DrawingElement, tolerance 
   const strokePad = Math.max(tolerance, (el.options?.lineWidth || 2) / 2 + 4);
 
   if ((el.type === "line" || el.type === "arrow") && el.x1 !== undefined && el.y1 !== undefined && el.x2 !== undefined && el.y2 !== undefined) {
+    if (el.type === "arrow" && el.points && el.points.length >= 2) {
+      for (let i = 0; i < el.points.length - 1; i++) {
+        const a = { x: el.points[i].x + offsetX, y: el.points[i].y + offsetY };
+        const b = { x: el.points[i + 1].x + offsetX, y: el.points[i + 1].y + offsetY };
+        if (distanceToSegment(point, a, b) <= strokePad) {
+          return true;
+        }
+      }
+      return false;
+    }
     const a = { x: el.x1 + offsetX, y: el.y1 + offsetY };
     const b = { x: el.x2 + offsetX, y: el.y2 + offsetY };
     return distanceToSegment(point, a, b) <= strokePad;
@@ -206,6 +236,26 @@ export const isPointInElement = (rawPoint: Point, el: DrawingElement, tolerance 
       distanceToSegment(point, topRight, bottomRight) <= strokePad ||
       distanceToSegment(point, bottomRight, bottomLeft) <= strokePad ||
       distanceToSegment(point, bottomLeft, topLeft) <= strokePad
+    );
+  }
+
+  if (el.type === "diamond") {
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    if (hasFill) {
+      const rx = Math.max(1, Math.abs(w) / 2) + tolerance;
+      const ry = Math.max(1, Math.abs(h) / 2) + tolerance;
+      return Math.abs(point.x - cx) / rx + Math.abs(point.y - cy) / ry <= 1;
+    }
+    const top = { x: cx, y };
+    const right = { x: x + w, y: cy };
+    const bottom = { x: cx, y: y + h };
+    const left = { x, y: cy };
+    return (
+      distanceToSegment(point, top, right) <= strokePad ||
+      distanceToSegment(point, right, bottom) <= strokePad ||
+      distanceToSegment(point, bottom, left) <= strokePad ||
+      distanceToSegment(point, left, top) <= strokePad
     );
   }
 
@@ -814,7 +864,273 @@ export const partiallyEraseElement = (
 
 const average = (a: number, b:number) => (a + b) / 2
 
-export function getSvgPathFromStroke(points: any, closed = true) {
+export interface ShapePort {
+  elementId: string;
+  port: PortSide;
+  point: Point;
+}
+
+export const getShapePorts = (el: DrawingElement): ShapePort[] => {
+  if (
+    el.type !== "rectangle" &&
+    el.type !== "ellipse" &&
+    el.type !== "diamond"
+  ) {
+    return [];
+  }
+  const { x, y, w, h } = getElementBounds(el);
+  const center = { x: x + w / 2, y: y + h / 2 };
+  const rawPorts: { port: PortSide; point: Point }[] = [
+    { port: "top", point: { x: x + w / 2, y } },
+    { port: "right", point: { x: x + w, y: y + h / 2 } },
+    { port: "bottom", point: { x: x + w / 2, y: y + h } },
+    { port: "left", point: { x, y: y + h / 2 } },
+  ];
+  return rawPorts.map((p) => ({
+    elementId: el.id,
+    port: p.port,
+    point: el.rotation ? rotatePointAround(p.point, center, el.rotation) : p.point,
+  }));
+};
+
+export const findNearestPort = (
+  point: Point,
+  elements: Map<string, DrawingElement>,
+  excludeId?: string,
+  maxDist = 18
+): ShapePort | null => {
+  let best: ShapePort | null = null;
+  let bestDist = maxDist;
+
+  elements.forEach((el) => {
+    if (!el || el.id === excludeId) return;
+    const ports = getShapePorts(el);
+    for (const p of ports) {
+      const d = Math.hypot(point.x - p.point.x, point.y - p.point.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+  });
+
+  return best;
+};
+
+export const getPortPointByBinding = (
+  binding: ArrowBinding | undefined,
+  elements: Map<string, DrawingElement>
+): Point | null => {
+  if (!binding) return null;
+  const target = elements.get(binding.elementId);
+  if (!target) return null;
+  const ports = getShapePorts(target);
+  const match = ports.find((p) => p.port === binding.port);
+  return match ? match.point : null;
+};
+
+export const computeArrowPath = (
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  startBinding?: ArrowBinding,
+  endBinding?: ArrowBinding
+): Point[] | undefined => {
+  if (!startBinding && !endBinding) {
+    return undefined;
+  }
+
+  const LEAD = 24;
+  const dirVec = (port?: PortSide, fallbackDx = 0, fallbackDy = 0): Point => {
+    if (port === "top") return { x: 0, y: -1 };
+    if (port === "bottom") return { x: 0, y: 1 };
+    if (port === "left") return { x: -1, y: 0 };
+    if (port === "right") return { x: 1, y: 0 };
+    if (Math.abs(fallbackDx) >= Math.abs(fallbackDy)) {
+      return { x: fallbackDx >= 0 ? 1 : -1, y: 0 };
+    }
+    return { x: 0, y: fallbackDy >= 0 ? 1 : -1 };
+  };
+
+  const sDir = dirVec(startBinding?.port, x2 - x1, y2 - y1);
+  const eDir = dirVec(endBinding?.port, x1 - x2, y1 - y2);
+
+  const p1: Point = startBinding
+    ? { x: x1 + sDir.x * LEAD, y: y1 + sDir.y * LEAD }
+    : { x: x1, y: y1 };
+  const p2: Point = endBinding
+    ? { x: x2 + eDir.x * LEAD, y: y2 + eDir.y * LEAD }
+    : { x: x2, y: y2 };
+
+  const raw: Point[] = [{ x: x1, y: y1 }];
+  if (startBinding) raw.push(p1);
+
+  const sHoriz = sDir.x !== 0;
+  const eHoriz = eDir.x !== 0;
+
+  if (sHoriz && eHoriz) {
+    // Both horizontal: Z-route if facing or U-route if same side
+    const midX = (p1.x + p2.x) / 2;
+    if (
+      (sDir.x > 0 && p2.x >= p1.x) ||
+      (sDir.x < 0 && p2.x <= p1.x)
+    ) {
+      raw.push({ x: midX, y: p1.y }, { x: midX, y: p2.y });
+    } else {
+      const midY = (p1.y + p2.y) / 2;
+      raw.push({ x: p1.x, y: midY }, { x: p2.x, y: midY });
+    }
+  } else if (!sHoriz && !eHoriz) {
+    // Both vertical: Z-route
+    const midY = (p1.y + p2.y) / 2;
+    if (
+      (sDir.y > 0 && p2.y >= p1.y) ||
+      (sDir.y < 0 && p2.y <= p1.y)
+    ) {
+      raw.push({ x: p1.x, y: midY }, { x: p2.x, y: midY });
+    } else {
+      const midX = (p1.x + p2.x) / 2;
+      raw.push({ x: midX, y: p1.y }, { x: midX, y: p2.y });
+    }
+  } else if (sHoriz && !eHoriz) {
+    // Horizontal start -> Vertical end
+    const p1InFrontOfStart = !startBinding || (p2.x - p1.x) * sDir.x >= 0;
+    const p1OnEntrySideOfEnd = !endBinding || (p1.y - p2.y) * eDir.y >= 0;
+    if (p1InFrontOfStart && p1OnEntrySideOfEnd) {
+      raw.push({ x: p2.x, y: p1.y });
+    } else if (!p1InFrontOfStart && p1OnEntrySideOfEnd) {
+      raw.push({ x: p1.x, y: p2.y });
+    } else {
+      const midX = (p1.x + p2.x) / 2;
+      raw.push({ x: midX, y: p1.y }, { x: midX, y: p2.y });
+    }
+  } else {
+    // Vertical start -> Horizontal end
+    const p1InFrontOfStart = !startBinding || (p2.y - p1.y) * sDir.y >= 0;
+    const p1OnEntrySideOfEnd = !endBinding || (p1.x - p2.x) * eDir.x >= 0;
+    if (p1InFrontOfStart && p1OnEntrySideOfEnd) {
+      raw.push({ x: p1.x, y: p2.y });
+    } else if (!p1InFrontOfStart && p1OnEntrySideOfEnd) {
+      raw.push({ x: p2.x, y: p1.y });
+    } else {
+      const midY = (p1.y + p2.y) / 2;
+      raw.push({ x: p1.x, y: midY }, { x: p2.x, y: midY });
+    }
+  }
+
+  if (endBinding) raw.push(p2);
+  raw.push({ x: x2, y: y2 });
+
+  // Clean up duplicate consecutive points and collinear middle points
+  const dedup: Point[] = [];
+  for (const pt of raw) {
+    const last = dedup[dedup.length - 1];
+    if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.5) {
+      dedup.push({ x: Math.round(pt.x), y: Math.round(pt.y) });
+    }
+  }
+
+  const simplified: Point[] = [];
+  for (let i = 0; i < dedup.length; i++) {
+    const prev = simplified[simplified.length - 1];
+    const curr = dedup[i];
+    const next = dedup[i + 1];
+    if (
+      prev &&
+      next &&
+      ((prev.x === curr.x && curr.x === next.x) ||
+        (prev.y === curr.y && curr.y === next.y))
+    ) {
+      continue;
+    }
+    simplified.push(curr);
+  }
+
+  return simplified.length >= 2 ? simplified : [{ x: x1, y: y1 }, { x: x2, y: y2 }];
+};
+
+export const updateBoundArrows = (
+  changedIds: Set<string>,
+  elementsMap: Map<string, DrawingElement>
+): DrawingElement[] => {
+  const updatedArrows: DrawingElement[] = [];
+
+  elementsMap.forEach((el) => {
+    if (el.type !== "arrow" && el.type !== "line") return;
+    const startHit = el.startBinding && changedIds.has(el.startBinding.elementId);
+    const endHit = el.endBinding && changedIds.has(el.endBinding.elementId);
+    if (!startHit && !endHit) return;
+
+    const ox = el.dimensions.offsetX || 0;
+    const oy = el.dimensions.offsetY || 0;
+    let x1 = (el.x1 ?? el.dimensions.x) + ox;
+    let y1 = (el.y1 ?? el.dimensions.y) + oy;
+    let x2 = (el.x2 ?? el.dimensions.x + el.dimensions.w) + ox;
+    let y2 = (el.y2 ?? el.dimensions.y + el.dimensions.h) + oy;
+
+    if (startHit) {
+      const pt = getPortPointByBinding(el.startBinding, elementsMap);
+      if (pt) {
+        x1 = pt.x;
+        y1 = pt.y;
+      }
+    }
+    if (endHit) {
+      const pt = getPortPointByBinding(el.endBinding, elementsMap);
+      if (pt) {
+        x2 = pt.x;
+        y2 = pt.y;
+      }
+    }
+
+    const routedPoints =
+      el.type === "arrow"
+        ? computeArrowPath(x1, y1, x2, y2, el.startBinding, el.endBinding)
+        : undefined;
+
+    let minX = Math.min(x1, x2);
+    let minY = Math.min(y1, y2);
+    let maxX = Math.max(x1, x2);
+    let maxY = Math.max(y1, y2);
+    if (routedPoints) {
+      minX = Infinity;
+      minY = Infinity;
+      maxX = -Infinity;
+      maxY = -Infinity;
+      for (const p of routedPoints) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+
+    const updated: DrawingElement = {
+      ...el,
+      x1,
+      y1,
+      x2,
+      y2,
+      points: routedPoints,
+      dimensions: {
+        ...el.dimensions,
+        x: minX,
+        y: minY,
+        w: Math.max(0, maxX - minX),
+        h: Math.max(0, maxY - minY),
+        offsetX: 0,
+        offsetY: 0,
+      },
+    };
+    elementsMap.set(updated.id, updated);
+    updatedArrows.push(updated);
+  });
+
+  return updatedArrows;
+};
+
+export const getSvgPathFromStroke = (points: any, closed = true) => {
   const len = points.length
 
   if (len < 4) {
@@ -857,6 +1173,8 @@ export const getPathData = (pts: Point[],options: any) => {
     size: thickness,
     thinning: 0,
     simulatePressure: false,
+    smoothing: 0.65,
+    streamline: 0.5,
   })
   const pathData = getSvgPathFromStroke(outlinePoints)
 

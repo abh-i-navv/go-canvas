@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 
 const COLOR_PRESETS = ["#18181b", "#4f46e5", "#2563eb", "#059669", "#d97706", "#dc2626"];
 const FILL_PRESETS = ["rgba(79, 70, 229, 0.14)", "rgba(37, 99, 235, 0.14)", "rgba(5, 150, 105, 0.14)", "rgba(217, 119, 6, 0.16)", "rgba(220, 38, 38, 0.14)"];
-const WIDTH_PRESETS = [2, 4, 8, 12];
+const WIDTH_PRESETS = [1, 2, 4, 8];
 const FONT_PRESETS = [24, 36, 48, 64];
 
 interface SelectionStyleBarProps {
@@ -54,7 +54,7 @@ export const SelectionStyleBar = ({
 
   const currentColor = primary.options?.strokeStyle || "#000000";
   const currentFill = primary.options?.fillColor || "transparent";
-  const currentWidth = primary.options?.lineWidth || 3;
+  const currentWidth = primary.options?.lineWidth || 2.5;
   const currentFontSize = primary.fontSize || Math.round(primary.dimensions.h) || 40;
 
   const applyGroupUpdate = (
@@ -107,7 +107,7 @@ export const SelectionStyleBar = ({
 
   const handleFillChange = (nextFill: string) => {
     applyGroupUpdate((el) => {
-      if (el.type !== "rectangle" && el.type !== "ellipse") return el;
+      if (el.type !== "rectangle" && el.type !== "ellipse" && el.type !== "diamond") return el;
       return {
         ...el,
         options: {
@@ -210,13 +210,14 @@ export const SelectionStyleBar = ({
     (el) =>
       el.type === "rectangle" ||
       el.type === "ellipse" ||
+      el.type === "diamond" ||
       el.type === "line" ||
       el.type === "arrow" ||
       el.type === "brush"
   );
 
   const showFill = liveElements.some(
-    (el) => el.type === "rectangle" || el.type === "ellipse"
+    (el) => el.type === "rectangle" || el.type === "ellipse" || el.type === "diamond"
   );
 
   const showFontSize =
@@ -396,7 +397,7 @@ export const SelectionStyleBar = ({
                   onValueChange={(val) => handleWidthChange(val[0])}
                   min={1}
                   max={32}
-                  step={1}
+                  step={0.5}
                   aria-label="Custom Stroke Width"
                   className="relative flex items-center select-none touch-none w-full h-5"
                 >

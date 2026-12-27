@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import { CanvasMode, CanvasState, LayerType } from "@/types/canvas";
-import { ArrowRight, Circle, Hand, Minus, MousePointer2, Square, Type, Brush, Trash2, Eraser } from "lucide-react";
+import { ArrowRight, Circle, Diamond, Hand, Minus, MousePointer2, Square, Type, Brush, Trash2, Eraser } from "lucide-react";
 import { useDrawingContext } from "../context/drawing-context";
 import { PopoverAnchor, StrokeWidthPopover } from "./stroke-width-popover";
 import { RealtimeClient } from "@/lib/realtime-client";
@@ -31,6 +31,7 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
       tool === "arrow" ||
       tool === "rectangle" ||
       tool === "ellipse" ||
+      tool === "diamond" ||
       tool === "text";
 
     if (strokePopover?.tool === tool) {
@@ -142,6 +143,15 @@ export const Sidebar = ({ canvasState, setCanvasState, Clear }: ToolBarProps) =>
         onPointerDown={(e) => selectTool(e, "ellipse", { mode: CanvasMode.None, layerType: LayerType.Ellipse })}
       >
         <Circle className="w-4 h-4" />
+      </button>
+
+      <button
+        type="button"
+        title="Diamond / Decision (Click again for stroke & color)"
+        className={btnClass(isActive("diamond", LayerType.Diamond))}
+        onPointerDown={(e) => selectTool(e, "diamond", { mode: CanvasMode.None, layerType: LayerType.Diamond })}
+      >
+        <Diamond className="w-4 h-4" />
       </button>
 
       <button
